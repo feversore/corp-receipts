@@ -1,0 +1,50 @@
+const { webcrypto } = require('node:crypto')
+const http = require('undici')
+const { openLocalDatabase } = require('./local-db.cjs')
+let runtime
+async function configure() {
+  for (const name of ['Request','Response','Headers','fetch']) globalThis[name] ||= http[name]
+  globalThis.Blob ||= require('node:buffer').Blob
+  globalThis.crypto ||= webcrypto
+  globalThis.btoa ||= text=>Buffer.from(text,'binary').toString('base64')
+  const { webGateway } = await import('./gateway.mjs')
+  return { webGateway, DB:await openLocalDatabase() }
+}
+
+module.exports = async function handleLocal(req,res) {
+  try {
+    const loopback=['localhost','127.0.0.1','[::1]'].includes(new URL('http://'+req.headers.host).hostname)
+    if (!loopback && !req.socket.encrypted) {
+      const route=(req.originalUrl || req.url).split('?')[0].split('/').pop()
+      const initial=route==='bootstrap'||route==='status'
+      res.writeHead(initial?200:403,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
+      res.end(JSON.stringify(initial?(route==='status'?{phase:'idle'}:{ok:true}):{message:'휴대폰에서 실제 인트라넷에 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.'}))
+      return
+    }
+    const { webGateway, DB } = await (runtime ||= configure())
+    const headers = new Headers(req.headers)
+    // Local requests do not receive the production dispatcher's trusted identity.
+    headers.delete('oai-authenticated-user-id')
+    const chunks = []
+    let size = 0
+    for await (const chunk of req) {
+      size+=chunk.length
+      if (size>4*1024*1024) {res.writeHead(413).end();return}
+      chunks.push(chunk)
+    }
+    const url = new URL(req.originalUrl || '/api/web'+req.url, (req.socket.encrypted?'https://':'http://')+req.headers.host)
+    const request = new Request(url, { method:req.method,headers,
+      ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
+    const response = await webGateway(request,{
+      DB, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
+      OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,
+      OPENAI_BROWSER_MODEL:process.env.OPENAI_BROWSER_MODEL
+    })
+    res.writeHead(response.status,Object.fromEntries(response.headers))
+    res.end(Buffer.from(await response.arrayBuffer()))
+  } catch {
+    res.writeHead(503,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
+    res.end(JSON.stringify({message:'로컬 API를 실행하지 못했습니다.'}))
+  }
+}

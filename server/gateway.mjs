@@ -1,0 +1,236 @@
+import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTask,safeAction} from './agent.mjs';
+import {normalize, readable, classify, categories, period, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
+import {recognizeOpenAI} from './recognition.mjs';
+import {advanceClaim} from './claims.mjs';
+import {devicePermissions, manageDevices} from './devices.mjs';
+export const ok=(body,status=200,headers={})=>Response.json(body,{status,headers:{'cache-control':'no-store',...headers}});
+const problem=(message,code='WEB',status=409)=>Object.assign(Error(message),{code,status});
+const hex=b=>Array.from(new Uint8Array(b),c=>c.toString(16).padStart(2,'0')).join('');
+const hash=async value=>hex(await crypto.subtle.digest('SHA-256',typeof value==='string'?new TextEncoder().encode(value):value));
+export const one=(db,owner,kind,id)=>db.prepare('SELECT revision,data FROM web_receipt_state WHERE owner=? AND kind=? AND id=?').bind(owner,kind,id).first().then(r=>r&&({...JSON.parse(r.data),rev:r.revision}));
+export async function put(db,owner,kind,id,record,rev=record.rev){
+  const {rev:unused,...data}=record;
+  const stmt=rev==null?db.prepare('INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES(?,?,?,1,?) ON CONFLICT DO NOTHING').bind(owner,kind,id,JSON.stringify(data)):
+    db.prepare('UPDATE web_receipt_state SET data=?,revision=revision+1 WHERE owner=? AND kind=? AND id=? AND revision=?').bind(JSON.stringify(data),owner,kind,id,rev);
+  if(!(await stmt.run()).meta.changes)throw problem('다른 요청이 진행 중입니다. 화면을 다시 확인해 주세요.','BUSY');
+  return {...data,rev:(rev||0)+1};
+}
+export async function pilotSlot(db,kind,limit){
+  const change=await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES('pilot','quota',?,1,'{}') ON CONFLICT(owner,kind,id) DO UPDATE SET revision=revision+1 WHERE revision<?").bind(kind+'-'+koreaDay(),limit).run();
+  if(!change.meta.changes)throw problem('웹 시험 사용 한도에 도달했습니다.','CREDIT',429);
+}
+const sessionCookie='__Host-pion-web';
+const pin='browser';
+async function webRoute(req,env){
+  const url=new URL(req.url), path=url.pathname.slice('/api/web'.length);
+  if(req.method!=='POST'||req.headers.get('origin')!==url.origin)return ok({message:'요청 주소를 확인해 주세요.'},403);
+  if(!env.DB)return ok({message:'서버 데이터베이스 설정이 필요합니다.'},503);
+  const db=env.DB, key=env.OPENAI_API_KEY;
+  let secret=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-pion-web=([0-9a-f]{64})(?:;|$)/)?.[1];
+  if(path==='/bootstrap'){
+    secret ||= hex(crypto.getRandomValues(new Uint8Array(32)));
+    return ok({ok:true},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
+  }
+  if(!secret)throw problem('브라우저 쿠키를 확인해 주세요.','AUTH',401);
+  const device=await hash(secret);
+  let s=await one(db,device,'session',pin);
+  const payload=async()=>{if(!req.headers.get('content-type')?.startsWith('application/json'))throw problem('요청 형식을 확인해 주세요.');const raw=await req.text();if(raw.length>160000)throw problem('요청이 너무 큽니다.');return JSON.parse(raw);};
+  const update=async patch=>(s=await put(db,device,'session',pin,{...s,...patch}));
+  if(path==='/logout'){
+    // Invalidate the session locally even if upstream cleanup is unavailable.
+    const remote = s?.session;
+    if(s) await update({phase:'signed-out',owner:null,employee:null,session:null,checked:0,authSubmitted:false});
+    if(remote && key) await agentCall(key,'/'+encodeURIComponent(remote),'DELETE').catch(()=>{});
+    return ok({ok:true});
+  }
+  if(path==='/connect'){
+    if(!key) return ok({code:'API_CONFIG',message:'이 환경에는 서버용 OpenAI API 키가 설정되어 있지 않습니다.'},503);
+    if(s&&['opening','working','action'].includes(s.phase))return ok({phase:s.phase});
+    if(s?.phase==='ready' && Date.now()-s.checked<=600000)return ok({phase:'ready'});
+    if(s?.phase==='ready') await update({phase:'stale'});
+    if(s?.phase==='stale'&&s.session){
+      await update({phase:'working',failureCode:null,started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
+      try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
+      catch(e){await update({phase:'failed',message:e.message});throw e;}
+      return ok({phase:'working'});
+    }
+    await update({phase:'opening',failureCode:null,started:Date.now(),session:null,previous:null,authSubmitted:false,checked:0,...(env.logLoginFailure && {loginApprovals:null})});
+    try{
+      await pilotSlot(db,'browser-sessions',12);
+      if(!s.owner)await pilotSlot(db,'new-device-'+koreaDay(),6);
+      const remote=await newAgent(key,loginTask(),env.OPENAI_BROWSER_MODEL);
+      if(!remote.id)throw Error('원격 브라우저 세션을 받지 못했습니다.');
+      await update({phase:'working',session:remote.id});
+    }catch(e){await update({phase:'failed',message:e.message});throw e;}
+    return ok({phase:'working'});
+  }
+  if(!s){if(path==='/status')return ok({phase:'idle'});throw problem('인트라넷에 로그인해 주세요.','AUTH',401);}
+  if(path==='/respond'){
+    if(!s.session||!['working','job-auth'].includes(s.phase))throw problem('로그인 상태를 다시 확인해 주세요.');
+    const {authenticated,approval}=await respond(key,s.session,await payload());
+    const patch={};
+    if(authenticated)patch.authSubmitted=true;
+    if(env.logLoginFailure && s.phase==='working'){
+      patch.loginApprovals={...s.loginApprovals,[approval.type]:approval};
+    }
+    if(Object.keys(patch).length)await update(patch);
+    return ok({phase:'working'});
+  }
+  if(path==='/status'){
+    if(s.phase==='opening'&&Date.now()-s.started>90000)await update({phase:'failed',message:'세션 생성 응답을 확인하지 못했습니다.'});
+    if(s.phase==='ready' && Date.now()-s.checked>600000) await update({phase:'stale'});
+    if(s.phase==='job-auth'){
+      const info=await agentCall(key,'/'+encodeURIComponent(s.session));
+      if(info.required_actions?.length)return ok({phase:'action',action:safeAction(info.required_actions[0])});
+      const job=await one(db,s.owner,'job','current');
+      if(job?.device===device&&job.status==='reauth')await put(db,s.owner,'job','current',{...job,status:job.mayHaveSaved?'uncertain':'failed',error:{message:'재인증 후 등록 상태를 다시 확인해 주세요.'}});
+      await update({phase:'stale'});
+    }
+    if(s.phase==='working'){
+      const trace=env.logLoginFailure ? {session_id:s.session,turn_id:null,computer_use_calls:[]} : undefined;
+      try{
+        const result=await inspectAgent(key,s.session,s.previous,trace);
+        if(result.phase==='action')return ok(result);
+        if(result.phase==='finished'){
+          const r=result.report;
+          if(!s.authSubmitted||r.origin!==intranetOrigin||r.screen!=='비용청구'||!/^[-A-Za-z0-9_]{1,40}$/.test(r.employee)||typeof r.claimant!=='string'||!r.claimant.trim()||r.claimant.length>60)throw Error('직원 정보와 비용청구 화면을 확인하지 못했습니다.');
+          const owner=await hash('pionnet:'+r.employee);
+          if(s.owner&&s.owner!==owner)throw Error('처음 로그인한 직원 계정으로 다시 연결해 주세요.');
+          await update({phase:'ready',owner,employee:r.employee,claimant:r.claimant,previous:result.turn,usage:result.usage,checked:Date.now()});
+        }
+      }catch(e){
+        if(e.code==='BUSY')throw e;
+        if(trace){
+          const approvals=Object.values(s.loginApprovals || {}).filter(a=>!trace.turn_id || !a.turn_id || a.turn_id===trace.turn_id);
+          env.logLoginFailure({...trace,utc:new Date().toISOString(),approval_requests:approvals});
+        }
+        if(e.upstreamStatus>=500||e.name==='TimeoutError')throw e;
+        await update({phase:'failed',failureCode:e.code,message:e.message,usage:e.usage||null});
+        if(s.session)await agentCall(key,'/'+encodeURIComponent(s.session),'DELETE').catch(()=>{});
+      }
+    }
+    return ok({phase:s.phase,code:s.phase==='failed'?s.failureCode:undefined,message:s.phase==='failed'?s.message:undefined,checked:s.checked,usage:s.usage?{input_tokens:s.usage.input_tokens,output_tokens:s.usage.output_tokens}:undefined});
+  }
+  if(s.phase!=='ready')throw problem('인트라넷에 로그인해 주세요.','AUTH',401);
+  if(Date.now()-s.checked>600000)throw problem('직원 인증을 다시 확인해 주세요.','AUTH',401);
+  const permission = await devicePermissions(db, s.employee, device, req, env);
+  if(path==='/device')return ok(permission);
+  if(path==='/devices')return manageDevices(db, permission.admin, await payload());
+  if(!permission.approved)throw problem('사용 등록이 필요합니다.','DEVICE',403);
+  if(req.headers.get('x-web-owner')&&req.headers.get('x-web-owner')!==s.owner)throw problem('직원 세션이 변경되었습니다.','AUTH',401);
+  return await employeeRoute({path,req,env,db,key,s,device,update,payload,permission});
+}
+export async function webGateway(req,env){
+  try{return await webRoute(req,env);}
+  catch(e){return ok({code:e.code||'WEB',message:e.upstreamStatus||e.code?e.message:e.name==='TimeoutError'?'원격 연결 시간이 초과됐습니다.':e instanceof SyntaxError?'응답 형식을 확인할 수 없습니다.':e.message?.startsWith('D1_')?'웹 데이터베이스를 확인해 주세요.':e.message||'연결 상태를 확인해 주세요.'},e.status||503);}
+}
+
+const allRecords=async(db,owner,kind)=>(await db.prepare('SELECT data FROM web_receipt_state WHERE owner=? AND kind=?').bind(owner,kind).all()).results.map(r=>JSON.parse(r.data));
+const uuid=value=>typeof value==='string'&&/^[0-9a-f-]{36}$/.test(value);
+async function employeeRoute({path,req,env,db,key,s,device,update,payload,permission}){
+  const owner=s.owner;
+  const profile=await one(db,owner,'profile','card')||{card:null,epoch:0};
+  const user={owner,card:profile.card,epoch:profile.epoch,connected:true,admin:permission.admin,employee:s.employee};
+  const job=await one(db,owner,'job','current');
+  const unfinished=job&&!['done','cancelled'].includes(job.status);
+  if(path==='/session')return ok({user,jobs:job&&job.device===device?[publicJob(job)]:[]});
+  if(path==='/history'){
+    const records=await allRecords(db,owner,'registered');
+    const rows=records.map(({hash,category,date,merchant,business,total})=>({id:hash,category,date,merchant,business,total}));
+    rows.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+    return ok({rows});
+  }
+  if(path==='/connection'){
+    if(unfinished)throw problem('등록 결과를 먼저 확인해 주세요.');
+    await update({phase:'working',started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
+    try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
+    catch(e){await update({phase:'failed',message:e.message});throw e;}
+    return ok({phase:'working'});
+  }
+  if(path==='/card'||path==='/reset'){
+    if(unfinished)throw problem('진행 중인 청구 결과를 먼저 확인해 주세요.');
+    const body=await payload();
+    if(path==='/card'){
+      if(![body.first,body.last].every(n=>typeof n==='string'&&/^\d{4}$/.test(n)))throw problem('카드 앞·뒤 네 자리를 확인해 주세요.');
+      profile.card={owner,first:body.first,last:body.last};
+    }else profile.epoch++;
+    await put(db,owner,'profile','card',profile);
+    return ok({user:{...user,card:profile.card,epoch:profile.epoch}});
+  }
+  if(Date.now()-s.checked>600000&&!unfinished)throw problem('인트라넷 연결을 다시 확인해 주세요.','AUTH',401);
+  if(!profile.card)throw problem('법인카드를 먼저 등록해 주세요.');
+  if(path==='/recognitions'){
+    const headers=new Headers(req.headers);
+    headers.set('x-receipt-format','list');headers.set('x-web-usage','tokens');
+    if(!['image/jpeg','image/png'].includes(headers.get('content-type'))||Number(headers.get('content-length'))>4194304)throw problem('4MB 이하의 JPEG 또는 PNG를 선택해 주세요.');
+    const reader=req.body?.getReader();if(!reader)throw problem('사진을 선택해 주세요.');
+    const chunks=[];let size=0;
+    for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>4194304){await reader.cancel();throw problem('4MB 이하의 사진을 선택해 주세요.');}chunks.push(value);}
+    const image=new Blob(chunks,{type:headers.get('content-type')});
+    const id=await hash(await image.arrayBuffer());
+    const ocrKind='ocr-'+user.epoch;
+    const cached=await one(db,owner,ocrKind,id);
+    if(cached?.status==='done')return ok({receipts:cached.rows,source:id,usage:cached.usage,cached:true});
+    if(cached?.status==='running'&&Date.now()-cached.started<90000)throw problem('같은 사진을 판독 중입니다. 잠시 후 다시 시도해 주세요.');
+    const entry=await put(db,owner,ocrKind,id,{status:'running',started:Date.now()},cached?.rev);
+    try{
+      await pilotSlot(db,'ocr-images',100);
+      const result=await recognizeOpenAI(image,key,env.OPENAI_OCR_MODEL);
+      const data=await result.json();
+      if(!result.ok)throw problem(data.message,data.code,result.status);
+      const rows=data.receipts.map((r,i)=>({...r,source:id,index:i}));
+      await put(db,owner,ocrKind,id,{status:'done',rows,usage:data.usage},entry.rev);
+      return ok({receipts:rows,source:id,usage:data.usage,cached:false});
+    }catch(e){await put(db,owner,ocrKind,id,{status:'failed'},entry.rev);throw e;}
+  }
+  if(path==='/plans'){
+    const body=await payload();
+    if(!uuid(body.batchId)||body.epoch!==user.epoch||!Array.isArray(body.rows)||!body.rows.length||body.rows.length>300)throw problem('사진 목록을 다시 확인해 주세요.');
+    const prior=await allRecords(db,owner,'registered'),results=[],seen=new Set(),cache=new Map();
+    for(const input of body.rows){
+      if(typeof input.id!=='string'||!/^[a-f0-9-]{36,42}$/.test(input.id)||seen.has(input.id)||!Object.hasOwn(categories,input.category)||!/^([a-f0-9]{64})$/.test(input.source)||!Number.isInteger(input.index))throw problem('판독 결과가 변경되었습니다. 다시 업로드해 주세요.');
+      seen.add(input.id);
+      if(!cache.has(input.source))cache.set(input.source,await one(db,owner,'ocr-'+user.epoch,input.source));
+      const rows = cache.get(input.source)?.rows;
+      const row = Array.isArray(rows) && !rows.length && input.index===0 ? {manualReview:true} : rows?.[input.index];
+      if(!row)throw problem('직원의 판독 원본을 찾을 수 없습니다.');
+      const receipt={...normalize(row),id:input.id,category:input.category,hash:input.source+'-'+input.index,owner,last:user.card.last};
+      const check=classify(receipt,user.card,[...prior,...results].map(x=>({...x,id:'previous-'+x.id})));
+      results.push({...receipt,...check});
+    }
+    const plan={id:crypto.randomUUID(),batchId:body.batchId,device,epoch:user.epoch,card:user.card,results};
+    await put(db,owner,'plan',plan.id,plan);
+    return ok({id:plan.id,results});
+  }
+  if(path==='/jobs'){
+    const {planId}=await payload();
+    if(job?.id===planId&&job.device===device)return ok(publicJob(job));
+    if(unfinished)throw problem('이전 등록 작업의 결과를 먼저 확인해 주세요.');
+    const p=await one(db,owner,'plan',String(planId));
+    if(!p||p.device!==device||p.epoch!==user.epoch||p.card.first!==user.card.first||p.card.last!==user.card.last)throw problem('설정이 변경되었습니다. 사진을 다시 업로드해 주세요.');
+    const rows=p.results.filter(r=>r.status==='eligible'),history=await allRecords(db,owner,'registered');
+    if(!rows.length||rows.some(r=>period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
+    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month:rows[0].date.slice(0,7),card:p.card,rows,status:'running',stage:'begin',previous:s.previous},job?.rev);
+    return ok(publicJob(next));
+  }
+  const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);
+  if(!match||job?.id!==match[1]||job.device!==device)throw problem('이 기기의 등록 작업을 찾지 못했습니다.','JOB',404);
+  const change=(changes)=>put(db,owner,'job','current',{...job,...changes});
+  if(match[2]==='notice'){
+    if(job.status!=='done'||job.notified)return ok({show:false});
+    await change({notified:true});return ok({show:true});
+  }
+  if(match[2]==='cancel-unsent'){
+    if(job.mayHaveSaved||job.status==='running')throw problem('진행 중인 청구의 결과를 먼저 확인해 주세요.');
+    await change({status:'cancelled'});await unlockMonth(db,job);return ok({cancelled:true});
+  }
+  if(match[2]==='retry'){
+    if(job.status==='done'||job.status==='running')return ok(publicJob(job));
+    // An uncertain save can only be followed by an independent read.
+    return ok(publicJob(await change({status:'running',error:null,stage:job.mayHaveSaved?'recheck':'begin',previous:s.previous})));
+  }
+  if(job.status!=='running')return ok(publicJob(job));
+  return ok(publicJob(await advanceClaim({db,key,s,job,update})));
+}
+function publicJob(j){return {id:j.id,batchId:j.batchId,epoch:j.epoch,status:j.status,error:j.error||null,receiptIds:j.rows.map(r=>r.id)};}
+export const unlockMonth=(db,j)=>db.prepare('DELETE FROM claim_lock WHERE month=? AND job=?').bind(j.month,j.id).run();

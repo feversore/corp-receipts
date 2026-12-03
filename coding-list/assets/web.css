@@ -45,6 +45,13 @@
 .admin-content #devices button { text-decoration: underline; text-underline-offset: 3px; }
 
 .scenario .sample-image { display: block; width: 100%; height: auto; border-radius: 7px; }
+.receipt-summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.receipt-summary strong { margin-inline-start: auto; text-align: end; font-variant-numeric: tabular-nums; }
+.receipt-footer { position: fixed; inset-inline: 0; bottom: 0; width: min(100%, 520px); margin-inline: auto; box-sizing: border-box; border-top: 1px solid var(--line); background: white; }
+.receipt-footer .receipt-summary { margin: 0; line-height: 1.5; }
+.receipt-footer button { margin-top: 10px; }
+.shell.receipt-page { padding-bottom: calc(60px + max(20px, env(safe-area-inset-bottom))); }
+.shell.receipt-page.with-action { padding-bottom: calc(122px + max(20px, env(safe-area-inset-bottom))); }
 .scenario .scenario-link { text-decoration: none; }
 .scenario .account [role="status"]:empty { display: none; }
 .scenario-note { margin: 0 4px 22px; font-size: .875rem; line-height: 1.6; color: var(--muted); }

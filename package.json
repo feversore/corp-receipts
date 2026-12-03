@@ -1,0 +1,23 @@
+{
+  "name": "corp-receipts",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev:mobile": "node scripts/dev.cjs",
+    "dev": "node scripts/dev.cjs",
+    "build": "parcel build src/index.html --dist-dir dist/client --public-url /web/ && node scripts/build-worker.cjs",
+    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "fake-indexeddb": "4.0.2",
+    "parcel": "2.16.4",
+    "serve-static": "^1.16.3",
+    "sql.js": "^1.17.0",
+    "undici": "^5.29.0"
+  }
+}

@@ -1,0 +1,28 @@
+.local-mode { margin-left: auto; color: var(--muted); font-size: .875rem; }
+.category-label { width: 100%; }
+.category-label .plus { margin-left: auto; }
+.back { margin-left: -8px; display: inline-flex; align-items: center; gap: 4px; }
+.subtle { color: var(--muted); line-height: 1.6; }
+.app-icon { display: block; background: center / contain no-repeat; }
+.icon-lunch { background-image: url('../images/icons/lunch.svg'); }
+.icon-meet { background-image: url('../images/icons/meeting.svg'); }
+.icon-night { background-image: url('../images/icons/overtime-meal.svg'); }
+.icon-camera { background-image: url('../images/icons/camera.svg'); }
+.icon-photos { background-image: url('../images/icons/photo.svg'); }
+.icon-file { background-image: url('../images/icons/file.svg'); }
+.icon-back { background-image: url('../images/icons/back.svg'); }
+.icon-settings { background-image: url('../images/icons/settings.svg'); }
+.saving-receipts .category-icon .app-icon { visibility: hidden; }
+.flow-dialog { border: 0; color: var(--ink); margin: auto; }
+.flow-dialog::backdrop { background: #0000001f; }
+.flow-dialog.anchored { inset: auto; margin: 0; }
+.actions { display: grid; gap: 10px; }
+.notice { line-height: 1.6; padding: 0 20px; }
+.shell :focus-visible { outline-offset: 2px; }
+.live-link { text-decoration:none; }
+.live-dialog { color:var(--ink); border:0; border-radius:20px; width:min(340px,calc(100vw - 40px)); padding:20px; }
+.live-dialog::backdrop { background:rgba(0,0,0,.28); }
+.live-dialog h2 { font-size:1.2rem; margin:0 0 16px; }
+.device-row { display:grid; gap:6px; margin:12px 0; overflow-wrap:anywhere; }
+
+.test-fields{display:grid;gap:16px;margin-top:24px}.test-fields label{display:grid;gap:6px;font-weight:600}.test-fields input{width:100%;padding:10px;border:1px solid #999;border-radius:8px;font:inherit}.test-fields p,.test-excluded p{line-height:1.6}.test-excluded h2{font-size:1.1rem}

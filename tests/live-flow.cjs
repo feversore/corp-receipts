@@ -10,6 +10,28 @@ globalThis.Date=class extends Clock {
   static now(){return new Clock('2026-11-27T06:00:00Z').getTime()}
 }
 async function run(){
+  const {mySiteIdPage}=await import('../server/my-site-id.mjs')
+  const pageUrl='https://receipts.example/my-site-id?subject=untrusted'
+  const anonymous=mySiteIdPage(new Request(pageUrl,{headers:{cookie:'subject=untrusted','oai-authenticated-user-email':'private@example.test'}}))
+  assert.equal(anonymous.status,401)
+  assert.match(anonymous.headers.get('cache-control'),/no-store/)
+  const loginPage=await anonymous.text()
+  assert.match(loginPage,/href="\/signin-with-chatgpt\?return_to=%2Fmy-site-id"/)
+  assert.doesNotMatch(loginPage,/private@example|untrusted|id="copy"/)
+  const signedHeaders={'oai-authenticated-user-id':'my<&"site','oai-authenticated-user-email':'private@example.test'}
+  const signed=mySiteIdPage(new Request(pageUrl,{headers:signedHeaders}))
+  assert.equal(signed.status,200)
+  assert.match(signed.headers.get('cache-control'),/no-store/)
+  const idPage=await signed.text()
+  assert.match(idPage,/value="my&lt;&amp;&quot;site"/)
+  assert.doesNotMatch(idPage,/private@example|untrusted|my<&"/)
+  assert.match(idPage,/id="copy"/)
+  for (const [method,headers,status] of [['HEAD',signedHeaders,200],['HEAD',{},401],['POST',signedHeaders,405]]) {
+    const response=mySiteIdPage(new Request(pageUrl,{method,headers}))
+    assert.equal(response.status,status)
+    assert.match(response.headers.get('cache-control'),/no-store/)
+    assert.equal(await response.text(),'')
+  }
   const {webGateway}=await import('../server/gateway.mjs')
   const {safeAction}=await import('../server/agent.mjs')
   const {devicePermissions,manageDevices}=await import('../server/devices.mjs')

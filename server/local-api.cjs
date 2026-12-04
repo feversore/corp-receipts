@@ -1,7 +1,7 @@
 const { webcrypto } = require('node:crypto')
 const http = require('undici')
 const { openLocalDatabase } = require('./local-db.cjs')
-let runtime
+const { createDevelopmentLogin } = require('./development-login.cjs')
 async function configure() {
   for (const name of ['Request','Response','Headers','fetch']) globalThis[name] ||= http[name]
   globalThis.Blob ||= require('node:buffer').Blob
@@ -11,9 +11,13 @@ async function configure() {
   return { webGateway, DB:await openLocalDatabase() }
 }
 
-module.exports = async function handleLocal(req,res) {
+function createLocalApi(options) {
+  let runtime
+  const login = createDevelopmentLogin(options)
+  return async function handleLocal(req,res) {
   try {
-    const loopback=['localhost','127.0.0.1','[::1]'].includes(new URL('http://'+req.headers.host).hostname)
+    const remote=(req.socket.remoteAddress || '').replace(/^::ffff:/,'')
+    const loopback=(remote==='::1'||remote.startsWith('127.')) && ['localhost','127.0.0.1','[::1]'].includes(new URL('http://'+req.headers.host).hostname)
     if (!loopback && !req.socket.encrypted) {
       const route=(req.originalUrl || req.url).split('?')[0].split('/').pop()
       const initial=route==='bootstrap'||route==='status'
@@ -37,6 +41,7 @@ module.exports = async function handleLocal(req,res) {
       ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
     const response = await webGateway(request,{
       DB, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      localLogin:{codeRequired:!loopback, perform:(device,action,body)=>login.perform(device,action,body,loopback), close:login.close, waiting:login.waiting},
       logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
       OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,
       OPENAI_BROWSER_MODEL:process.env.OPENAI_BROWSER_MODEL
@@ -47,4 +52,7 @@ module.exports = async function handleLocal(req,res) {
     res.writeHead(503,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'})
     res.end(JSON.stringify({message:'로컬 API를 실행하지 못했습니다.'}))
   }
+  }
 }
+module.exports = createLocalApi()
+module.exports.createLocalApi = createLocalApi

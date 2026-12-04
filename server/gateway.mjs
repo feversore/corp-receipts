@@ -29,7 +29,7 @@ async function webRoute(req,env){
   let secret=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-pion-web=([0-9a-f]{64})(?:;|$)/)?.[1];
   if(path==='/bootstrap'){
     secret ||= hex(crypto.getRandomValues(new Uint8Array(32)));
-    return ok({ok:true},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
+    return ok({ok:true,...(env.localLogin && {loginMethod:'http',accessCodeRequired:env.localLogin.codeRequired})},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
   }
   if(!secret)throw problem('브라우저 쿠키를 확인해 주세요.','AUTH',401);
   const device=await hash(secret);
@@ -39,9 +39,38 @@ async function webRoute(req,env){
   if(path==='/logout'){
     // Invalidate the session locally even if upstream cleanup is unavailable.
     const remote = s?.session;
+    env.localLogin?.close(device);
     if(s) await update({phase:'signed-out',owner:null,employee:null,session:null,checked:0,authSubmitted:false});
     if(remote && key) await agentCall(key,'/'+encodeURIComponent(remote),'DELETE').catch(()=>{});
     return ok({ok:true});
+  }
+  if(env.localLogin && (path==='/connect' || path==='/respond')){
+    const start=path==='/connect', input=await payload();
+    if(!input || typeof input!=='object' || Array.isArray(input))throw problem('로그인 입력을 확인해 주세요.','INVALID_INPUT',400);
+    if(s?.phase==='ready' && Date.now()-s.checked<=600000)return ok({phase:'ready'});
+    if(s?.phase==='opening' && Date.now()-s.started<=90000)throw problem('로그인 요청을 처리하고 있습니다.','BUSY');
+    if(!start && s?.phase!=='credentials')throw problem('로그인을 다시 시작해 주세요.','SESSION_EXPIRED');
+    await update({phase:'opening',started:Date.now(),checked:0,session:null});
+    let result;
+    try {
+      const body=start?{accessCode:input.accessCode}:{requestId:'http-login',values:{login_id:input.account,password:input.password}};
+      result=await env.localLogin.perform(device,start?'start':'respond',body);
+    } catch(e){
+      await update({phase:'failed',message:e.message,failureCode:e.code});
+      throw e;
+    }
+    if(!start && result.phase==='authenticated' && result.submission?.outcome==='main_redirect'){
+      const employee=input.account, owner=await hash('pionnet:'+employee);
+      if(s.owner && s.owner!==owner){
+        await update({phase:'failed',failureCode:'ACCOUNT_CHANGED',message:'처음 로그인한 회사 계정으로 다시 연결해 주세요.'});
+        return ok({phase:'failed',code:s.failureCode,message:s.message});
+      }
+      await update({phase:'ready',employee,owner,claimant:null,checked:Date.now(),failureCode:null});
+      return ok({phase:'ready'});
+    }
+    if(result.phase==='authenticated')result={...result,message:'회사 화면에서 로그인 상태를 확인했습니다. 웹앱에 연결할 직원 계정은 확인하지 못했습니다.'};
+    await update({phase:result.phase,message:result.message || null,failureCode:result.code || null});
+    return ok(result);
   }
   if(path==='/connect'){
     if(!key) return ok({code:'API_CONFIG',message:'이 환경에는 서버용 OpenAI API 키가 설정되어 있지 않습니다.'},503);
@@ -77,6 +106,7 @@ async function webRoute(req,env){
     return ok({phase:'working'});
   }
   if(path==='/status'){
+    if(env.localLogin && s.phase==='credentials' && !env.localLogin.waiting(device))await update({phase:'idle'});
     if(s.phase==='opening'&&Date.now()-s.started>90000)await update({phase:'failed',message:'세션 생성 응답을 확인하지 못했습니다.'});
     if(s.phase==='ready' && Date.now()-s.checked>600000) await update({phase:'stale'});
     if(s.phase==='job-auth'){
@@ -109,7 +139,7 @@ async function webRoute(req,env){
         if(s.session)await agentCall(key,'/'+encodeURIComponent(s.session),'DELETE').catch(()=>{});
       }
     }
-    return ok({phase:s.phase,code:s.phase==='failed'?s.failureCode:undefined,message:s.phase==='failed'?s.message:undefined,checked:s.checked,usage:s.usage?{input_tokens:s.usage.input_tokens,output_tokens:s.usage.output_tokens}:undefined});
+    return ok({phase:s.phase,code:s.phase==='failed'?s.failureCode:undefined,message:['failed','authenticated','main_reached'].includes(s.phase)?s.message:undefined,checked:s.checked,usage:s.usage?{input_tokens:s.usage.input_tokens,output_tokens:s.usage.output_tokens}:undefined});
   }
   if(s.phase!=='ready')throw problem('인트라넷에 로그인해 주세요.','AUTH',401);
   if(Date.now()-s.checked>600000)throw problem('직원 인증을 다시 확인해 주세요.','AUTH',401);
@@ -141,6 +171,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     return ok({rows});
   }
   if(path==='/connection'){
+    if(env.localLogin){await update({phase:'stale',checked:0});return ok({phase:'stale'});}
     if(unfinished)throw problem('등록 결과를 먼저 확인해 주세요.');
     await update({phase:'working',started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
     try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
@@ -202,6 +233,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     await put(db,owner,'plan',plan.id,plan);
     return ok({id:plan.id,results});
   }
+  if(env.localLogin && (path==='/jobs' || path.startsWith('/jobs/')))throw problem('HTTP 로그인 환경에서는 회사 비용청구 저장을 지원하지 않습니다.','HTTP_CLAIMS_UNAVAILABLE');
   if(path==='/jobs'){
     const {planId}=await payload();
     if(job?.id===planId&&job.device===device)return ok(publicJob(job));

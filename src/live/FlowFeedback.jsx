@@ -29,11 +29,11 @@ export function FlowDialog({label,menu=false,anchor,onClose,children}) {
     }}>{children}</dialog>
 }
 
-export function ErrorPage({title,message,onBack}) {
+export function ErrorPage({title,message,onBack,children}) {
   return <dialog open className="error-dialog" aria-labelledby="error-title" aria-describedby="error-message">
     <header className="centered"><h1 id="error-title">{title}</h1></header>
     <div className="error-screen"><span className="error-symbol" aria-hidden="true"><svg width="20" height="34" viewBox="0 0 20 34">
       <path d="M10 3.5v18" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round"/><circle cx="10" cy="30" r="2.5" fill="currentColor"/></svg></span>
-      <p id="error-message" role="alert">{message}</p><button type="button" className="primary" autoFocus onClick={onBack}>돌아가기</button>
+      <p id="error-message" role="alert">{message}</p>{children}<button type="button" className="primary" autoFocus onClick={onBack}>돌아가기</button>
     </div></dialog>
 }

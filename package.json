@@ -3,10 +3,11 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "dev:mobile": "node scripts/dev.cjs",
-    "dev": "node scripts/dev.cjs",
+    "dev:mobile:https": "node scripts/mobile-https.cjs",
+    "dev:mobile": "node scripts/mobile-https.cjs",
+    "dev": "node scripts/mobile-https.cjs",
     "build": "parcel build src/index.html --dist-dir dist/client --public-url /web/ && node scripts/build-worker.cjs",
-    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs"
+    "test": "node tests/local-flow.cjs && node tests/live-flow.cjs && node tests/http-login-test.cjs && node tests/hosted-login-test.cjs && node tests/login-test-api.cjs"
   },
   "dependencies": {
     "react": "^19.2.0",

@@ -1,5 +1,6 @@
 export const intranetOrigin = "https://world.pionnet.co.kr:8096";
 export const intranetStart = intranetOrigin + "/index.jsp";
+export const intranetMain = intranetOrigin + "/main/Main.do";
 const endpoint = "https://api.openai.com/v1/agents/sessions";
 const rules = [
   "Operate only the hosted browser at " +
@@ -42,8 +43,12 @@ export async function agentCall(key, path, method = "GET", body, onResponse) {
 export function loginTask() {
   return (
     "Read-only. Open " +
-    intranetStart +
-    ' and follow 비용관리 → 비용청구. Request secure sign-in if required. Read the authenticated company login account ID and displayed name from the signed-in account/profile UI. Do not use employee numbers, submitted field values, or guesses as the account ID. Verify the expense budget selector is displayed. Return {"origin":"' +
+    intranetMain +
+    ". If the main page shows a signed-in account menu or logout control with no login form, continue in this session. " +
+    "If redirected to sign-in or shown a login form, use " + intranetStart +
+    " to sign in through the dedicated browser authentication tool once. Honor all required user approvals. " +
+    "Return to the main page in the same browser and verify the signed-in UI. If the state is unclear, stop without resubmitting credentials. " +
+    'Then follow 비용관리 → 비용청구. Read the authenticated company login account ID and displayed name from the signed-in account/profile UI. Do not use employee numbers, submitted field values, or guesses as the account ID. Verify the expense budget selector is displayed. Return {"origin":"' +
     intranetOrigin +
     '","employee":"observed signed-in login ID","claimant":"observed name","screen":"비용청구"}. On failure return {"error":"PAGE_OPEN_FAILED"} if the browser shows a navigation error opening the company page, {"error":"LOGIN_FORM_UNAVAILABLE"} if the company page opened but you could not request secure sign-in, or {"error":"UNVERIFIED"} for any other or unclear failure. Use only observed evidence. For PAGE_OPEN_FAILED only, include browserCode when the browser error page or navigation tool explicitly displays a Chromium ERR_ code or an HTTP status. Copy the literal ERR_ code or write HTTP_ followed by the displayed three-digit status. Otherwise omit browserCode. Never infer a code from a symptom or guess why access failed. Never include credentials, identifiers or page contents in errors. Do not add, edit or save any row.'
   );
@@ -149,6 +154,17 @@ const navigationErrorCodes = new Set([
   "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504",
 ]);
 
+export function browserNavigationCode(code) {
+  if (typeof code !== "string") return null;
+  return navigationErrorCodes.has(code) || /^HTTP_[45]\d{2}$/.test(code) ? code : null;
+}
+
+function hostedFailureCode(code, fallback) {
+  if (code === "environment_connection_failed") return "ENVIRONMENT_CONNECTION_FAILED";
+  if (code === "sandbox_error") return "SANDBOX_ERROR";
+  return fallback;
+}
+
 export async function inspectAgent(key, session, previousTurn, trace) {
   const base = "/" + encodeURIComponent(session);
   function read(path, operation) {
@@ -164,14 +180,21 @@ export async function inspectAgent(key, session, previousTurn, trace) {
   const info = await read(base, "session.retrieve");
   if (info.required_actions?.length)
     return { phase: "action", action: safeAction(info.required_actions[0]) };
-  if (["failed", "cancelled", "expired"].includes(info.status))
-    throw Error("원격 세션이 종료됐습니다. 다시 연결해 주세요.");
+  if (["failed", "cancelled", "expired"].includes(info.status) ||
+      (trace?.checkEnvironment && info.environment?.status === "failed")) {
+    const cause = info.environment?.error?.code || info.error?.code;
+    throw Object.assign(Error("원격 세션이 종료됐습니다. 다시 연결해 주세요."), {
+      diagnosticCode: hostedFailureCode(cause, "SESSION_FAILED"),
+    });
+  }
   const list = await read(base + "/turns?order=desc&limit=1", "turns.list");
   const turn = list.data?.[0];
   if (!turn || turn.id === previousTurn) return { phase: "working" };
   if (trace) trace.turn_id = turn.id;
   if (["failed", "cancelled", "incomplete"].includes(turn.status))
-    throw Error("원격 작업이 중단됐습니다. (" + turn.status + ")");
+    throw Object.assign(Error("원격 작업이 중단됐습니다. (" + turn.status + ")"), {
+      diagnosticCode: hostedFailureCode(turn.error?.code, "TURN_FAILED"),
+    });
   if (turn.status !== "completed") return { phase: "working" };
   const turnPath = base + "/turns/" + encodeURIComponent(turn.id);
   const usage =
@@ -213,7 +236,17 @@ export async function inspectAgent(key, session, previousTurn, trace) {
     } else if (report.error === "LOGIN_FORM_UNAVAILABLE") {
       message = "회사 페이지는 열렸지만 보안 로그인 양식을 요청하지 못했습니다.";
     }
-    throw Object.assign(Error(message), { usage, turn: turn.id });
+    const failure = {};
+    if (trace?.checkEnvironment) {
+      failure.diagnosticCode = ["PAGE_OPEN_FAILED", "LOGIN_FORM_UNAVAILABLE", "LOGIN_REJECTED"].includes(report.error)
+        ? report.error : "UNVERIFIED";
+      if (report.error === "PAGE_OPEN_FAILED") failure.browserCode = browserNavigationCode(report.browserCode);
+      if ((report.stage === "main_check" || report.stage === "verify_main") && report.attemptedUrl === intranetMain)
+        failure.browserStage = report.stage;
+      if (report.stage === "login_page" && report.attemptedUrl === intranetStart)
+        failure.browserStage = report.stage;
+    }
+    throw Object.assign(Error(message), { usage, turn: turn.id, ...failure });
   }
   const observed = items.data?.some(
     (item) =>

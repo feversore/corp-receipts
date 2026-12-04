@@ -5,18 +5,16 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const { randomInt } = require('node:crypto')
 const esbuild = require('esbuild')
-const { createRecognitionHandler } = require('./mobile-review.cjs')
-const handleWeb = require('../server/local-api.cjs')
+const { createLocalApi } = require('../server/local-api.cjs')
 
 const root = path.resolve(__dirname,'..')
 const privateIP = ip => /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip || '')
 const ipv4 = addr => (addr || '').replace(/^::ffff:/,'')
 const mime = {html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',png:'image/png',svg:'image/svg+xml'}
-const entries = new Map([['/src/main.js','src/main.jsx'],['/src/mobile.js','src/mobile-review.jsx']])
-const appPages = new Set(['/','/index.html','/test','/test/','/web','/web/','/web/index.html','/web/preview.html','/mobile','/mobile/'])
+const appPages = new Set(['/','/index.html','/web','/web/','/web/index.html'])
 
-function createDevServer({code,tls,recognize}) {
-  const ocr = createRecognitionHandler({code,recognize})
+function createDevServer({code,tls,directLogin} = {}) {
+  const handleWeb = createLocalApi({code,directLogin})
   const compiling = new Map()
   function bundle(entry) {
     if (!compiling.has(entry)) {
@@ -45,7 +43,6 @@ function createDevServer({code,tls,recognize}) {
     const route = url.pathname
     if (req.method==='POST') {
       if (req.headers.origin!==origin) return reply(403,'같은 개발 주소에서 요청해 주세요.')
-      if (route==='/recognitions') return ocr(req,res)
       if (route.startsWith('/api/web/')) {
         req.originalUrl=req.url
         return handleWeb(req,res)
@@ -54,15 +51,14 @@ function createDevServer({code,tls,recognize}) {
     if (!['GET','HEAD'].includes(req.method)) return reply(405,'지원하지 않는 요청입니다.')
     if (route==='/dev' || route==='/dev/') return reply(200,await fs.readFile(path.join(__dirname,'dev-index.html')),mime.html)
     if (appPages.has(route)) {
-      const mobile=route.startsWith('/mobile') || (['/test','/test/'].includes(route) && url.searchParams.get('mode')==='ocr')
       const template=await fs.readFile(path.join(root,'src/index.html'),'utf8')
       return reply(200,template.replaceAll('./assets/css/','/src/assets/css/')
-        .replace('./main.jsx',mobile?'/src/mobile.js':'/src/main.js'),mime.html)
+        .replace('./main.jsx','/src/main.js'),mime.html)
     }
-    if (entries.has(route)) return reply(200,await bundle(entries.get(route)),mime.js)
+    if (route==='/src/main.js') return reply(200,await bundle('src/main.jsx'),mime.js)
     if (route==='/coding-list') { res.writeHead(302,{Location:'/coding-list/'}).end();return }
     const asset = route==='/coding-list/'?'/coding-list/index.html':route
-    const appImage = /^\/src\/assets\/images\/(?:brand\.png|sample\.png|icons\/[a-z0-9-]+\.svg)$/.test(asset)
+    const appImage = /^\/src\/assets\/images\/(?:brand\.png|icons\/[a-z0-9-]+\.svg)$/.test(asset)
     if (appImage || /^\/src\/assets\/css\/[a-z0-9-]+\.css$/.test(asset) || /^\/coding-list\/(?:[a-z0-9-]+\.html|assets\/[a-z0-9-]+\.(?:css|js|png))$/.test(asset)) {
       return reply(200,await fs.readFile(path.join(root,asset)),mime[path.extname(asset).slice(1)])
     }
@@ -73,7 +69,8 @@ function createDevServer({code,tls,recognize}) {
     res.end(err.code==='ENOENT'?'파일을 찾을 수 없습니다.':'개발 화면을 불러오지 못했습니다.')
     if (err.code!=='ENOENT') console.error(err.message)
   })
-  return tls ? https.createServer(tls,listener) : http.createServer(listener)
+  const server = tls ? https.createServer(tls,listener) : http.createServer(listener)
+  return server
 }
 
 async function main(){
@@ -91,7 +88,7 @@ async function main(){
     console.log('PC  '+protocol+'://localhost:3100/')
     const addresses=Object.values(os.networkInterfaces()).flat().filter(n=>!n.internal && privateIP(n.address))
     for(const ip of new Set(addresses.map(n=>n.address))) console.log('같은 Wi-Fi 휴대폰  '+protocol+'://'+ip+':3100/')
-    console.log('실사진 판독 접속 코드  '+code)
+    console.log('휴대폰 개발 화면 접속 코드  '+code)
   })
 }
 module.exports={createDevServer,main}

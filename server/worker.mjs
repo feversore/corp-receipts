@@ -1,12 +1,14 @@
 import assets from 'receipt-build-assets'
+import { mySiteIdPage } from './my-site-id.mjs'
 import { webGateway } from './gateway.mjs'
 
 export default {
   async fetch(request, env) {
     const {pathname} = new URL(request.url)
+    if (pathname==='/my-site-id' || pathname==='/my-site-id/') return mySiteIdPage(request)
     if (pathname.startsWith('/api/web/')) return webGateway(request, env)
     if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405})
-    const filename = pathname==='/' || pathname==='/web/' || pathname==='/web/preview.html' ? '/web/index.html' : pathname
+    const filename = pathname==='/' || pathname==='/web/' ? '/web/index.html' : pathname
     const asset = assets[filename]
     if (!asset || !Object.hasOwn(assets,filename)) return new Response(null,{status:404})
     const bytes= request.method==='HEAD' ? null : Uint8Array.from(atob(asset.body),ch=>ch.charCodeAt(0))

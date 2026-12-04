@@ -56,3 +56,7 @@
 .scenario .account [role="status"]:empty { display: none; }
 .scenario-note { margin: 0 4px 22px; font-size: .875rem; line-height: 1.6; color: var(--muted); }
 .shell > header:has(+ .scenario) .icon-button { margin-left: auto; }
+
+.login-test-details { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 12px; margin:0; padding:16px; text-align:start; font-size:.875rem; line-height:1.5; background:#f6f6f6; border-radius:12px; }
+.login-test-details dt { color:var(--muted); }
+.login-test-details dd { margin:0; overflow-wrap:anywhere; }

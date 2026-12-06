@@ -70,8 +70,24 @@ async function run(){
     assert.ok(error.message.includes(String(status)))
     assert.ok(!error.message.includes('PRIVATE_FIXTURE'))
   }
-  for(const simulated of [{status:'incomplete'}, {status:'completed',output:[{type:'message',content:[{type:'refusal'}]}]}]){
-    assert.equal((await recognizeOpenAI(sample,'fixture','fixture',async()=>Response.json(simulated))).status,502)
+  let attempts=0
+  const redirected=await recognizeOpenAI(sample,'fixture','fixture',async(url,options)=>{
+    attempts++
+    assert.equal(url,'https://api.openai.com/v1/responses')
+    assert.equal(options.redirect,'manual')
+    return new Response(null,{status:307,headers:{location:'https://redirect.invalid'}})
+  })
+  assert.equal((await redirected.json()).code,'OCR_REDIRECT')
+  assert.equal(attempts,1)
+  for(const [fetcher,expected] of [
+    [async()=>{throw new TypeError('fixture')},'OCR_CONNECTION'],
+    [async()=>{throw Object.assign(Error(),{name:'TimeoutError'})},'OCR_TIMEOUT'],
+    [async()=>Response.json({status:'incomplete'}),'OCR_INCOMPLETE'],
+    [async()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'refusal'}]}]}),'OCR_REFUSAL'],
+    [async()=>Response.json({status:'completed',output:[]}),'OCR_RESPONSE']
+  ]){
+    const failed=await recognizeOpenAI(sample,'fixture','fixture',fetcher)
+    assert.equal((await failed.json()).code,expected)
   }
   let cookies='',state='idle',task='',turn=0,saves=0,reads=0,ocrCalls=0;
   const loginReport={origin:company,employee:'A01',claimant:'테스트직원',screen:'비용청구'};

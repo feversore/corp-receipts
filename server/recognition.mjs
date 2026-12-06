@@ -29,7 +29,7 @@ async function recognitionServiceError(response) {
   let reason = 'OpenAI 판독 요청에 실패했습니다.'
   if (status===401) {
     code = 'OCR_AUTH'
-    reason = 'OpenAI API 인증에 실패했습니다. 개발 서버에 설정한 API 키를 확인해 주세요.'
+    reason = 'OpenAI API 인증에 실패했습니다. 서버에 설정한 API 키를 확인해 주세요.'
   } else if (tags.includes('model_not_found')) {
     code = 'OCR_MODEL'
     reason = '설정한 판독 모델을 사용할 수 없습니다. 모델 이름과 API 프로젝트의 모델 접근 권한을 확인해 주세요.'
@@ -54,7 +54,7 @@ async function recognitionServiceError(response) {
 }
 
 export async function recognizeOpenAI(image, key, model = 'gpt-5.4-mini', fetcher = fetch) {
-  const fail = (code, message, status) => Response.json({ code, message }, { status })
+  const fail = (code, message, status) => Response.json({ code, message:message+' ('+code+')' }, { status })
   const mime = image.type
   const signature = mime === 'image/jpeg' ? [255,216,255] : [137,80,78,71,13,10,26,10]
   if (!['image/jpeg','image/png'].includes(mime) || image.size > 4 * 1024 * 1024)
@@ -71,9 +71,10 @@ export async function recognizeOpenAI(image, key, model = 'gpt-5.4-mini', fetche
     'Use null for unclear values; do not infer missing digits. Mark cancellations/refunds and mark ambiguous identity for manual review.',
     cardInstructions
   ].join(' ')
+  let response
   try {
-    const response = await fetcher('https://api.openai.com/v1/responses', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(60000),
+    response = await fetcher('https://api.openai.com/v1/responses', {
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(60000),
       headers: { authorization: 'Bearer '+key, 'content-type':'application/json' },
       body: JSON.stringify({
         model, store:false, max_output_tokens:8192, instructions,
@@ -82,10 +83,20 @@ export async function recognizeOpenAI(image, key, model = 'gpt-5.4-mini', fetche
         text:{format:{type:'json_schema',name:'receipt_photo',strict:true,schema}}
       })
     })
-    if (!response.ok) return await recognitionServiceError(response)
+  } catch (error) {
+    if (error.name==='TimeoutError' || error.name==='AbortError')
+      return fail('OCR_TIMEOUT','판독 서버 응답 시간이 초과됐습니다. 같은 사진으로 다시 시도해 주세요.',504)
+    return fail('OCR_CONNECTION','OpenAI 판독 서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',502)
+  }
+  // Workers supports manual mode across compatibility dates. Never forward the image or key to a redirect.
+  if (response.status>=300 && response.status<400)
+    return fail('OCR_REDIRECT','판독 서버가 다른 주소로 응답해 요청을 중단했습니다.',502)
+  if (!response.ok) return recognitionServiceError(response)
+  try {
     const result = await response.json()
     const parts = (result.output || []).filter(item=>item.type==='message').flatMap(item=>item.content || [])
-    if (result.status!=='completed' || parts.some(p=>p.type==='refusal')) throw Error('Incomplete')
+    if (parts.some(p=>p.type==='refusal')) return fail('OCR_REFUSAL','OpenAI가 이 사진의 판독을 거절했습니다.',502)
+    if (result.status!=='completed') return fail('OCR_INCOMPLETE','OpenAI가 판독을 완료하지 못했습니다. 같은 사진으로 다시 시도해 주세요.',502)
     const parsed = JSON.parse(parts.filter(p=>p.type==='output_text').map(p=>p.text).join(''))
     if (!Array.isArray(parsed.receipts)) throw Error('Missing array')
     const receipts = parsed.receipts.map(row=>{
@@ -97,7 +108,9 @@ export async function recognizeOpenAI(image, key, model = 'gpt-5.4-mini', fetche
       return receipt
     })
     return Response.json({receipts})
-  } catch {
-    return fail('OCR_FAILED','판독 결과를 확인할 수 없습니다. 원본 사진을 유지한 채 다시 시도해 주세요.',502)
+  } catch (error) {
+    if (error.name==='TimeoutError' || error.name==='AbortError')
+      return fail('OCR_TIMEOUT','판독 서버 응답 시간이 초과됐습니다. 같은 사진으로 다시 시도해 주세요.',504)
+    return fail('OCR_RESPONSE','판독 응답 형식을 확인할 수 없습니다. 같은 사진으로 다시 시도해 주세요.',502)
   }
 }

@@ -235,7 +235,10 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       await pilotSlot(db,'ocr-images',100);
       const result=await recognizeOpenAI(image,key,env.OPENAI_OCR_MODEL);
       const data=await result.json();
-      if(!result.ok)throw problem(data.message,data.code,result.status);
+      if(!result.ok){
+        console.error('[receipt OCR]',data.code,result.status);
+        throw problem(data.message,data.code,result.status);
+      }
       const rows=data.receipts.map((r,i)=>({...r,source:id,index:i}));
       await put(db,owner,ocrKind,id,{status:'done',rows,usage:data.usage},entry.rev);
       return ok({receipts:rows,source:id,usage:data.usage,cached:false});

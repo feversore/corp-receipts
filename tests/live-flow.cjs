@@ -89,7 +89,7 @@ async function run(){
     const failed=await recognizeOpenAI(sample,'fixture','fixture',fetcher)
     assert.equal((await failed.json()).code,expected)
   }
-  let cookies='',state='idle',task='',turn=0,saves=0,reads=0,ocrCalls=0;
+  let cookies='',state='idle',task='',turn=0,saves=0,reads=0,ocrCalls=0,browserStarts=0;
   const loginReport={origin:company,employee:'A01',claimant:'테스트직원',screen:'비용청구'};
   const receipt={merchant:'테스트 식당',business:'1234567890',date:'2026-11-25',total:11000,first:'0456',net:null,vat:null,approval:'00000001',approvedAt:'12:05',paidAt:'12:05',manualReview:false,cancelled:false};
   const actual={key:'42',claimant:'테스트직원',category:'lunch',date:receipt.date,business:receipt.business,merchant:receipt.merchant,total:11000,net:10000,vat:1000,usage:'법인(0007)',last:'0007'};
@@ -102,7 +102,7 @@ async function run(){
       assert.equal(body.store,false);assert.equal(body.text.format.strict,true);assert.equal(body.input[0].content[1].type,'input_image');
       ocrCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({receipts:[{...(personalRun?personal:receipt),prefixPosition:'visible_start',cardSource:'payment'}]})}]}]});
     }
-    if(path==='/v1/agents/sessions'){assert.deepEqual(body.environment.network.allowed_domains,['world.pionnet.co.kr']);turn=1;state='access';return Response.json({id:'S'});}
+    if(path==='/v1/agents/sessions'){assert.deepEqual(body.environment.network.allowed_domains,['world.pionnet.co.kr']);browserStarts++;turn=1;state='access';return Response.json({id:'S'});}
     if(path.endsWith('/events')){
       const event=body.events[0];if(event.response){state=state==='access'?'login':'ready';}
       else{
@@ -158,6 +158,44 @@ async function run(){
   await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES(?,'registered',?,1,?)").bind('other-owner',otherRow.hash,JSON.stringify(otherRow)).run();
   assert.deepEqual((await post('history',{owner:'other-owner'})).rows,[]);
   const card=await post('card',{first:'0456',last:'0007'});assert.equal(card.user.card.last,'0007');
+  await post('logout')
+  env.localLogin={checkAccess(){},close(){},perform:async(device,action)=>action==='start'?{phase:'credentials'}:{phase:'authenticated',submission:{outcome:'main_redirect'}}}
+  async function httpLogin(){
+    assert.equal((await post('connect',{account:'A01'})).phase,'credentials')
+    assert.equal((await post('respond',{account:'A01',password:'http-fixture'})).loginSucceeded,true)
+  }
+  async function browserSignIn(){
+    assert.equal((await post('browser/connect')).phase,'working')
+    const starts=browserStarts
+    assert.equal((await post('browser/connect')).phase,'working')
+    assert.equal(browserStarts,starts)
+    assert.equal((await post('browser/status')).action.type,'browser_origin_access')
+    await post('browser/respond',{requestId:'access',decision:'approve'})
+    assert.equal((await post('browser/status')).action.type,'browser_authentication')
+    assert.equal((await post('browser/respond',{requestId:'login',values:{login_id:'other',pw:'fixture'}})).code,'ACCOUNT_CHANGED')
+    await post('browser/respond',{requestId:'login',values:{login_id:'A01',pw:'browser-fixture'}})
+    return post('browser/status')
+  }
+  assert.equal((await post('browser/connect')).status,401)
+  await httpLogin()
+  assert.equal((await post('session')).user.remoteBrowserReady,false)
+  assert.equal((await post('jobs',{})).code,'HTTP_CLAIMS_UNAVAILABLE')
+  await post('browser/connect')
+  assert.equal((await post('browser/cancel')).phase,'idle')
+  loginReport.employee='another-user'
+  assert.equal((await browserSignIn()).phase,'failed')
+  assert.equal((await post('session')).user.remoteBrowserReady,false)
+  loginReport.employee='A01'
+  assert.equal((await browserSignIn()).phase,'ready')
+  const linkedStarts=browserStarts
+  assert.equal((await post('browser/connect')).phase,'ready')
+  assert.equal(browserStarts,linkedStarts)
+  await db.prepare("UPDATE web_receipt_state SET data=json_set(data,'$.checked',0),revision=revision+1 WHERE kind='session' AND json_extract(data,'$.employee')='A01'").run()
+  assert.equal((await post('session')).code,'SESSION_STALE')
+  await httpLogin()
+  assert.equal((await post('session')).user.remoteBrowserReady,true)
+  assert.equal(browserStarts,linkedStarts)
+  assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).match(/http-fixture|browser-fixture/))
   const photo=Uint8Array.from([137,80,78,71,13,10,26,10,12]);
   const first=await post('recognitions',photo);
   assert.equal(first.receipts.length,1);
@@ -213,6 +251,7 @@ async function run(){
   assert.deepEqual((await post('history')).rows,history.rows);
   assert.equal((await post('logout')).ok,true)
   assert.equal((await post('employees',{action:'list'})).status,401)
+  delete env.localLogin
   task=''
   async function signInAsManager(){
     await post('connect',{account:'admin-fixture'})

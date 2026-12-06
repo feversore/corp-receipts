@@ -6,27 +6,7 @@ import { isAccountField } from '../domain/login.mjs'
 
 import { brand } from '../app-images.mjs'
 
-function Approval({action, submit, busy}) {
-  const [option, setOption] = useState(null)
-  if(action.options.length && !option) return <div className="account"><h1>로그인 방식 선택</h1>
-    {action.options.map(o=><button key={o.id} className="secondary" onClick={()=>setOption(o)}>{o.label}</button>)}
-    <button disabled={busy} onClick={()=>submit({cancel:true})}>취소</button></div>
-  return <form className="account" onSubmit={event=>{
-    event.preventDefault()
-    const form=event.currentTarget
-    const values=Object.fromEntries(new FormData(form))
-    form.reset()
-    submit({values,...(option?{option:option.id}:{})})
-  }}>
-    <h1 className="home-title">인트라넷 로그인</h1>
-    {action.fields.filter(f=>!option || option.field_ids.includes(f.id)).map(f=><label key={f.id}>{f.label}
-      <input name={f.id} type={f.type==='email'?'email':(f.type==='password'||!f.type)?'password':'text'}
-        autoComplete={f.type==='password'?'current-password':'off'} required={f.required} />
-    </label>)}
-    <button className="primary" disabled={busy}>로그인</button>
-    <button type="button" className="secondary" disabled={busy} onClick={()=>submit({cancel:true})}>취소</button>
-  </form>
-}
+import Approval from './BrowserApproval.jsx'
 
 const directStages={main_check:'첫 메인 화면 확인',login_page:'회사 로그인 화면 열기',submit:'회사 계정 제출',verify_main:'로그인 후 메인 화면 확인',verify_menu:'상단 메뉴 확인'}
 const companyOrigin='https://world.pionnet.co.kr:8096'
@@ -84,7 +64,7 @@ export default function Connection() {
     }
     if(['credentials','main_reached','authenticated'].includes(status.phase)){setState(status);return}
     if(status.phase==='failed' && !initial){fail(status.message,status.code,status);return}
-    if(initial && status.phase!=='opening'){setState({phase:'idle'});return}
+    if(initial && status.phase!=='opening'){setState({phase:'idle',renewing:status.phase==='stale'});return}
     if(status.phase==='action' && status.action.type==='browser_origin_access' && (!pending.current || status.action.origin!==companyOrigin)){
       fail('회사 사이트 접속을 승인하지 못했습니다. 다시 로그인해 주세요.','ORIGIN_APPROVAL');return
     }
@@ -155,7 +135,12 @@ export default function Connection() {
       return result
     },true)
   }
-  function invalidate(error){fail(error?.message || '회사 계정을 다시 확인해 주세요.',error?.code)}
+  function invalidate(error){
+    if(error?.code==='SESSION_STALE'){
+      stop();setBusy(false);setState({phase:'idle',renewing:true});return
+    }
+    fail(error?.message || '회사 계정을 다시 확인해 주세요.',error?.code)
+  }
   async function logout(){await call('/logout');stop();setBusy(false);setState({phase:'idle'})}
 
   if(state.phase==='ready'){
@@ -181,6 +166,7 @@ export default function Connection() {
           direct && ['main_reached','authenticated'].includes(state.phase) ? <><h1 className="home-title">{state.phase==='main_reached'?'로그인 후 메인 화면 도달 확인':'인트라넷 로그인 확인'}</h1>
             <div className="account"><p role="status">{state.message}</p><button className="secondary" onClick={()=>logout().catch(e=>fail(e.message,e.code))}>다시 로그인</button></div></> :
           <><h1 className="home-title">인트라넷 로그인</h1><form className="account" onSubmit={signIn}>
+            {state.renewing && <p>같은 아이디로 다시 로그인하면 기존 작업을 이어갑니다. <button className="text-button" type="button" onClick={returnToLogin}>다른 계정 사용</button></p>}
             {config?.accessCodeRequired && <label>개발 PC 접속 코드 8자리<input name="accessCode" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} required autoComplete="off"/></label>}
             <label>회사 아이디<input name="account" autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={!window.isSecureContext} required/></label>
             <label>비밀번호<input name="password" type="password" autoComplete="current-password" disabled={!window.isSecureContext} required/></label>

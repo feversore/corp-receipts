@@ -1,5 +1,6 @@
 import {categories,period,reconcile,rowMatches,sum} from '../src/domain/rules.mjs';
 import {intranetOrigin,sendTask,inspectAgent} from './agent.mjs';
+import {closeBrowser} from './browser-link.mjs';
 import {one,put,pilotSlot,unlockMonth} from './gateway.mjs';
 const fields='For each persisted row report key from seq (never row index), claimant, date YYYY-MM-DD, category as lunch/meet/night (other categories as displayed), business as digits, merchant, total/net/vat as integer KRW, usage label, last four digits only. Never include full card numbers.';
 export function claimTask(j,s,phase,nonce){
@@ -28,7 +29,7 @@ export function snapshotFrom(report){
   if(sum(rows)!==snap.total)throw Error('기존 행의 합과 표시된 청구 합계가 일치하지 않습니다.');
   return {rows,total:snap.total};
 }
-export async function advanceClaim({db,key,s,job,update}){
+export async function advanceClaim({db,key,s,job,update,httpSession}){
   const owner=s.owner;
   let j=job;
   const change=async patch=>(j=await put(db,owner,'job','current',{...j,...patch}));
@@ -54,6 +55,11 @@ export async function advanceClaim({db,key,s,job,update}){
     const result=await inspectAgent(key,s.session,j.previous);
     if(result.phase==='action'){
       await change({status:'reauth',error:{message:'원격 브라우저 인증이 필요합니다. 다시 로그인해 주세요.'}});
+      if(httpSession){
+        await update({session:null,claimant:null,previous:null,authSubmitted:false});
+        await closeBrowser(key,s.session);
+        return j;
+      }
       await update({phase:'job-auth'});return j;
     }
     if(result.phase!=='finished'){
@@ -109,7 +115,7 @@ export async function advanceClaim({db,key,s,job,update}){
   }catch(e){
     if(e.code==='BUSY')return await one(db,owner,'job','current');
     if(e.upstreamStatus===404){
-      await update({phase:'failed',message:'원격 세션이 만료됐습니다.'});
+      await update({session:null,claimant:null,previous:null,authSubmitted:false,...(!httpSession && {phase:'failed'}),message:'원격 세션이 만료됐습니다.'});
       if(!j.mayHaveSaved)await unlockMonth(db,j);
       return await change({status:'reauth',error:{message:'원격 세션이 만료됐습니다. 같은 계정으로 다시 로그인해 주세요.'}});
     }

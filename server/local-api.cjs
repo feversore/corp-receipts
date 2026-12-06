@@ -41,6 +41,10 @@ function createLocalApi(options={}) {
       ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
     const response = await webGateway(request,{
       DB, employeeDB, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      httpClaims:true,RECEIPT_BUDGET_ENTRY_METHOD:process.env.RECEIPT_BUDGET_ENTRY_METHOD,
+      RECEIPT_BUDGET_ENTRY_VERB:process.env.RECEIPT_BUDGET_ENTRY_VERB,
+      RECEIPT_READONLY_TEST_BUDGET:process.env.RECEIPT_READONLY_TEST_BUDGET,
+      RECEIPT_READONLY_TEST_EMPLOYEE:process.env.RECEIPT_READONLY_TEST_EMPLOYEE,
       localLogin:{codeRequired:!loopback, checkAccess:input=>login.checkAccess(input,loopback), perform:login.perform, close:login.close, waiting:login.waiting},
       logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
       OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,

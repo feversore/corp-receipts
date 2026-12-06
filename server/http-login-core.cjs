@@ -508,7 +508,7 @@ function createHttpLogin({request, decodeHttpBody, userAgent=project.name+'/'+pr
       : "HTTP 메인 화면의 로그인 상태를 확인했습니다."
   }
 
-  return async function directLogin(path, body, state) {
+  return async function directLogin(path, body, state, onVerifiedSession) {
     const run = state.http ||= {}
     let stage = path === "start" ? "main_check" : "submit"
     let submission
@@ -595,6 +595,8 @@ function createHttpLogin({request, decodeHttpBody, userAgent=project.name+'/'+pr
       if (observed !== "authenticated") {
         throw new LoginError("MAIN_UNVERIFIED", "계정 제출 후 메인 화면에서 로그인 상태를 확인하지 못했습니다.", main.status)
       }
+      if (submission.outcome==="main_redirect" && run.session && run.expiresAt>Date.now())
+        onVerifiedSession?.({session:run.session,expiresAt:Math.min(run.expiresAt,Date.now()+600000),charset:run.charset})
       return finish("authenticated", successMessage(main))
     } catch (error) {
       const failure = error instanceof LoginError ? error : new LoginError("RESPONSE_ERROR", "회사 HTTP 로그인 응답을 처리하지 못했습니다.")
@@ -606,4 +608,4 @@ function createHttpLogin({request, decodeHttpBody, userAgent=project.name+'/'+pr
   }
 }
 
-module.exports = { createHttpLogin, LoginError, maxPageBytes }
+module.exports = { createHttpLogin, LoginError, maxPageBytes, koreanFormValue, updateSession, sessionName }

@@ -56,7 +56,7 @@ async function hostedHttpLogin() {
   const db=await openLocalDatabase()
   await db.prepare('CREATE TABLE device_request(employee TEXT, approved INTEGER)').run()
   await db.prepare("INSERT INTO device_request VALUES('staff',1),('pending',0)").run()
-  const env={DB:db,RECEIPT_INITIAL_ADMIN_ID:'manager',RECEIPT_OWNER_SITE_SUBJECT:'site-owner'}
+  const env={DB:db,httpClaims:true,RECEIPT_INITIAL_ADMIN_ID:'manager',RECEIPT_OWNER_SITE_SUBJECT:'site-owner'}
   const form='<form name="login" method="post"><input name="login_id"><input type=password name=password><input type=hidden name=method><input type=hidden name=current_sys value=10></form><script>function fn_login(){let f=document.login;f.action="/common.do"; f.method.value="authenticate"; f.submit()}</script>'
   const upstream=[],origin='https://receipts.test'
   let cookie='',accept=true
@@ -89,6 +89,8 @@ async function hostedHttpLogin() {
   assert.deepEqual(await post('respond',{account:'manager',password:'fixture-pass'}),{phase:'ready',loginSucceeded:true})
   assert.deepEqual(upstream,['/main/Main.do','/index.jsp','/common.do','/main/Main.do'])
   assert.equal((await post('session')).user.admin,false)
+  await post('card',{first:'9999',last:'0007'})
+  assert.equal((await post('browser/connect')).code,'HTTP_CLAIMS')
   assert.equal((await post('status')).loginSucceeded,undefined)
   assert.equal((await post('connect',{account:'manager'})).loginSucceeded,undefined)
   assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).match(/fixture-pass|pre-login|rotated/))
@@ -109,11 +111,12 @@ async function run() {
   const employeeDB=await openLocalDatabase()
   await employeeDB.prepare('INSERT INTO employee_registration(employee,is_admin) VALUES(?,1)').bind('manager').run()
   const upstream=[]
-  async function directLogin(action,body){
+  async function directLogin(action,body,state,onVerifiedSession){
     upstream.push(action)
     assert.equal(body.accessCode,undefined)
     if(action==='start')return {phase:'credentials'}
     assert.equal(body.values.password,'test-password')
+    onVerifiedSession?.({session:'fixture-cookie',expiresAt:Date.now()+600000,charset:'utf-8'})
     return {phase:'authenticated',submission:{outcome:'main_redirect'}}
   }
   await mobileAccess(employeeDB,directLogin)

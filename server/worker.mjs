@@ -7,7 +7,7 @@ export default {
   async fetch(request, env) {
     const {pathname} = new URL(request.url)
     if (pathname==='/my-site-id' || pathname==='/my-site-id/') return mySiteIdPage(request)
-    if (pathname.startsWith('/api/web/')) return webGateway(request, {...env,httpLogin:createWorkerHttpLogin()})
+    if (pathname.startsWith('/api/web/')) return webGateway(request, {...env,httpClaims:true,httpLogin:createWorkerHttpLogin()})
     if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405})
     const filename = pathname==='/' || pathname==='/web/' ? '/web/index.html' : pathname
     const asset = assets[filename]

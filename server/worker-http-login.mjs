@@ -12,11 +12,11 @@ export function createWorkerHttpLogin(fetchCompany=fetch) {
     }
   })
   return {
-    async perform(device,action,body) {
+    async perform(device,action,body,onVerifiedSession) {
       if(action==='start')return {phase:'credentials'}
       const state={}
       const first=await direct('start',{},state)
-      return first.phase==='credentials' ? direct('respond',body,state) : first
+      return first.phase==='credentials' ? direct('respond',body,state,onVerifiedSession) : first
     }
   }
 }

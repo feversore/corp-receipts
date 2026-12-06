@@ -1,0 +1,106 @@
+import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMethod,readMethod} from './budget-form.mjs'
+import {one,put,unlockMonth} from './gateway.mjs'
+import {period} from '../src/domain/rules.mjs'
+
+const changed='저장 결과가 일치하지 않습니다. 같은 작업에서 재조회해 주세요.'
+const snapshot=d=>d.summary.map(({id,digest})=>[id,digest])
+function matches(before,detail,expected){
+  const originals=new Map(before.rows)
+  const added=detail.summary.filter(r=>!originals.has(r.id))
+  if(detail.summary.length!==before.rows.length+expected.length || added.length!==expected.length ||
+      detail.summary.some(r=>originals.has(r.id) && originals.get(r.id)!==r.digest) ||
+      detail.total!==before.total+expected.reduce((n,r)=>n+r.total,0))return false
+  const remaining=[...added]
+  for(const wanted of expected){
+    const i=remaining.findIndex(r=>Object.entries(wanted).every(([k,v])=>r[k]===v))
+    if(i<0)return false
+    remaining.splice(i,1)
+  }
+  return true
+}
+async function finish(db,owner,job,testResult){
+  const done={...job,status:'done',error:null,...(testResult&&{testResult})}
+  delete done.rev;delete done.before;delete done.expected
+  const result=await db.batch([
+    db.prepare("UPDATE web_receipt_state SET revision=revision+1,data=? WHERE owner=? AND kind='job' AND id='current' AND revision=?").bind(JSON.stringify(done),owner,job.rev),
+    ...(testResult?[]:[db.prepare(`INSERT OR IGNORE INTO web_receipt_state(owner,kind,id,revision,data)
+      SELECT owner,'registered',json_extract(row.value,'$.hash'),1,row.value FROM web_receipt_state AS completed,
+      json_each(completed.data,'$.rows') AS row WHERE owner=? AND kind='job' AND completed.id='current'
+      AND revision=? AND json_extract(data,'$.id')=? AND json_extract(data,'$.status')='done'`)
+      .bind(owner,job.rev+1,job.id)]),
+    db.prepare(`DELETE FROM claim_lock WHERE month=? AND job=? AND EXISTS (SELECT 1 FROM web_receipt_state WHERE owner=? AND kind='job'
+      AND id='current' AND revision=? AND json_extract(data,'$.id')=? AND json_extract(data,'$.status')='done')`)
+      .bind(job.month,job.id,owner,job.rev+1,job.id)
+  ])
+  return result[0].meta.changes?done:one(db,owner,'job','current')
+}
+
+export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
+  let j=job
+  const change=async patch=>(j=await put(db,s.owner,'job','current',{...j,...patch}))
+  try {
+    if(j.transport!=='http'){
+      if(j.mayHaveSaved)throw Error('이전 브라우저 작업의 저장 여부를 인트라넷에서 확인해야 합니다. 중복 저장을 막기 위해 전송을 중단했습니다.')
+      throw Error('등록 방식이 변경됐습니다. 기존 미전송 작업을 취소하고 영수증을 다시 검토해 주세요.')
+    }
+    if(j.stage==='submitting' && Date.now()-j.sentAt<45000)return j
+    const lock=await db.prepare('INSERT INTO claim_lock(month,job) VALUES(?,?) ON CONFLICT(month) DO UPDATE SET job=excluded.job WHERE claim_lock.job=excluded.job RETURNING job').bind(j.month,j.id).first()
+    if(!lock)throw Error('같은 예산의 다른 등록 작업이 진행 중입니다.')
+    const budget=await entry(j,request)
+    if(j.budgetCode && budget.code!==j.budgetCode)throw Error('저장 당시 예산과 조회된 예산이 다릅니다.')
+    const fetchDetail=async(recheck=false)=>readBudgetDetail(recheck?
+      await request('selectBudgetReqMgmtAllData',[['temp_budget_code',budget.code],['leader_yn',j.leader]]):
+      await request('selectBudgetReqMgmtData',budget.fields),budget)
+    if(j.mayHaveSaved){
+      const detail=await fetchDetail(true)
+      if(!matches(j.before,detail,j.expected))throw Error(changed)
+      return await finish(db,s.owner,j)
+    }
+    const detail=await fetchDetail()
+    if(budget.expectedEmployee && detail.defaults.temp_emp_no!==budget.expectedEmployee)
+      throw Error('조회한 예산이 테스트에 지정된 직원의 인트라넷 세션과 일치하지 않습니다.')
+    const {fields,expected}=prepareRows(detail,j)
+    const leader=detail.base.find(([name])=>name==='leader_yn')?.[1]
+    if(leader==null)throw Error('예산 권한 구분을 확인하지 못했습니다.')
+    if(j.personalTest){
+      if(!j.rows.every(row=>row.category==='learning' && row.date.slice(0,7)!==j.month))throw Error('월 불일치 테스트 조건을 확인해 주세요.')
+      return await finish(db,s.owner,j,{passed:true,month:j.month,readOnly:true,count:detail.summary.length})
+    }
+    if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
+    if(expected.some((r,i)=>[...detail.summary,...expected.slice(0,i)].some(old=>old.employee===r.employee && old.date===r.date && old.business===r.business && old.card===r.card && old.total===r.total)))throw Error('같은 직원·카드에 중복 청구 후보가 있습니다.')
+    await checkAccess()
+    // Commit the operation before the one mutating HTTP request. Recovery can only read.
+    await change({stage:'submitting',sentAt:Date.now(),mayHaveSaved:true,budgetCode:budget.code,leader,
+      before:{rows:snapshot(detail),total:detail.total},expected})
+    await request('rigistDrawupReqDtlSave',fields)
+    await change({stage:'recheck'})
+    const after=await fetchDetail(true)
+    if(!matches(j.before,after,expected))throw Error(changed)
+    return await finish(db,s.owner,j)
+  }catch(e){
+    if(e.code==='BUSY')return one(db,s.owner,'job','current')
+    const stale=e.code==='SESSION_STALE'
+    const failure=await change({status:j.mayHaveSaved?'uncertain':stale?'reauth':'failed',error:{message:j.mayHaveSaved?'저장 결과 재조회가 필요합니다. '+e.message:e.message}})
+    if(!j.mayHaveSaved)await unlockMonth(db,j)
+    if(stale)throw e
+    return failure
+  }
+}
+
+export function budgetEntry(env,admin){
+  return async(job,request)=>{
+    let route=env.RECEIPT_BUDGET_ENTRY_METHOD, get=env.RECEIPT_BUDGET_ENTRY_VERB==='GET'
+    if(!route){
+      if(job.personalTest && admin && /^\d+$/.test(env.RECEIPT_READONLY_TEST_EMPLOYEE||'') &&
+          env.RECEIPT_READONLY_TEST_BUDGET?.startsWith(job.month.replace('-','')+'/'))
+        return {...budgetSelection(env.RECEIPT_READONLY_TEST_BUDGET,job.month),expectedEmployee:env.RECEIPT_READONLY_TEST_EMPLOYEE}
+      for(const menu of ['left','top']){
+        route=budgetMenuMethod(await request('',[],{menu}))
+        if(route)break
+      }
+      get=true
+    }
+    if(!readMethod(route))throw Error('회사 메뉴에서 비용청구 예산 선택 화면의 조회 경로를 확인하지 못했습니다.')
+    return selectBudget(await request(route,[],{get}),job.month)
+  }
+}

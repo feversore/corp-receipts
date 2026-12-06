@@ -2,6 +2,8 @@ import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTas
 import {normalize, readable, classify, categories, period, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
+import {advanceHttpClaim,budgetEntry} from './http-claims.mjs';
+import {openSession,sealSession,budgetClient} from './company-session.mjs';
 import {browserLink,closeBrowser} from './browser-link.mjs';
 import {registration, isAdministrator, manageEmployees, initializeHostedRegistration} from './employees.mjs';
 export const ok=(body,status=200,headers={})=>Response.json(body,{status,headers:{'cache-control':'no-store',...headers}});
@@ -49,11 +51,16 @@ async function webRoute(req,env){
     // Invalidate the session locally even if upstream cleanup is unavailable.
     const remote = s?.session, pendingBrowser=s?.browserLink?.id;
     env.localLogin?.close(device);
-    if(s) await update({phase:'signed-out',owner:null,employee:null,loginAccount:null,session:null,browserLink:null,claimant:null,checked:0,authSubmitted:false});
+    if(s) await update({phase:'signed-out',owner:null,employee:null,loginAccount:null,session:null,companySession:null,browserLink:null,claimant:null,checked:0,authSubmitted:false});
     await Promise.all([closeBrowser(key,remote),closeBrowser(key,pendingBrowser)]);
     return ok({ok:true});
   }
   let input, account;
+  if(env.httpClaims && ['working','opening','job-auth'].includes(s?.phase) && s.session){
+    const previousBrowser=s.session;
+    await update({phase:'stale',session:null,browserLink:null,claimant:null,authSubmitted:false,checked:0});
+    await closeBrowser(key,previousBrowser);
+  }
   if(path==='/connect'){
     input=await payload();
     if(!input || typeof input!=='object' || Array.isArray(input))throw problem('로그인 입력을 확인해 주세요.','INVALID_INPUT',400);
@@ -71,18 +78,20 @@ async function webRoute(req,env){
   if(direct && (path==='/connect' || (path==='/respond' && !(s?.phase==='job-auth' && s.session)))){
     const start=path==='/connect';
     if(!start)input=await payload();
-    if(s?.phase==='ready' && Date.now()-s.checked<=600000)return ok({phase:'ready'});
+    if(s?.phase==='ready' && Date.now()-s.checked<=600000 && (!env.httpClaims || s.companySession))return ok({phase:'ready'});
     if(s?.phase==='opening' && Date.now()-s.started<=90000)throw problem('로그인 요청을 처리하고 있습니다.','BUSY');
     if(!start && s?.phase!=='credentials')throw problem('로그인을 다시 시작해 주세요.','SESSION_EXPIRED');
     if(!start && Date.now()-s.started>300000)throw problem('회사 로그인 시간이 지났습니다.','SESSION_EXPIRED');
     if(!start && (!s.loginAccount || input?.account!==s.loginAccount))throw problem('처음 입력한 회사 아이디를 확인해 주세요.','ACCOUNT_CHANGED');
     if(!start && (typeof input.password!=='string' || !input.password || input.password.length>1024))throw problem('비밀번호를 확인해 주세요.','INVALID_CREDENTIAL_INPUT',400);
-    const keepBrowser=s?.session && s.claimant && s.authSubmitted && s.employee===(start?account:s.loginAccount);
-    await update({phase:'opening',loginAccount:start?account:s.loginAccount,started:Date.now(),checked:0,...(!keepBrowser && {session:null,claimant:null,previous:null,authSubmitted:false})});
-    let result;
+    const keepBrowser=!env.httpClaims && s?.session && s.claimant && s.authSubmitted && s.employee===(start?account:s.loginAccount);
+    const obsolete=env.httpClaims && [s?.session,s?.browserLink?.id].filter(Boolean);
+    await update({phase:'opening',loginAccount:start?account:s.loginAccount,started:Date.now(),checked:0,companySession:null,...(!keepBrowser && {session:null,browserLink:null,claimant:null,previous:null,authSubmitted:false})});
+    if(obsolete?.length)await Promise.all(obsolete.map(id=>closeBrowser(key,id)));
+    let result,verified;
     try {
       const body=start?{}:{requestId:'http-login',values:{login_id:s.loginAccount,password:input.password}};
-      result=await direct.perform(device,start?'start':'respond',body);
+      result=await direct.perform(device,start?'start':'respond',body,env.httpClaims?state=>{verified=state}:undefined);
     } catch(e){
       await update({phase:'failed',message:e.message,failureCode:e.code});
       throw e;
@@ -94,7 +103,8 @@ async function webRoute(req,env){
         await update({phase:'failed',failureCode:'ACCOUNT_CHANGED',message:'처음 로그인한 회사 계정으로 다시 연결해 주세요.'});
         return ok({phase:'failed',code:s.failureCode,message:s.message});
       }
-      await update({phase:'ready',employee,owner,checked:Date.now(),failureCode:null});
+      if(env.httpClaims && !verified)throw problem('회사 로그인 세션을 유지하지 못했습니다. 다시 로그인해 주세요.','SESSION_STALE',401);
+      await update({phase:'ready',employee,owner,checked:Date.now(),failureCode:null,...(verified && {companySession:await sealSession(secret,employee,verified)})});
       return ok({phase:'ready',loginSucceeded:true});
     }
     if(result.phase==='authenticated')result={...result,message:'회사 화면에서 로그인 상태를 확인했습니다. 웹앱에 연결할 직원 계정은 확인하지 못했습니다.'};
@@ -137,7 +147,7 @@ async function webRoute(req,env){
   if(path==='/status'){
     if(env.localLogin && s.phase==='credentials' && !env.localLogin.waiting(device))await update({phase:'idle'});
     if(s.phase==='opening'&&Date.now()-s.started>90000)await update({phase:'failed',message:'세션 생성 응답을 확인하지 못했습니다.'});
-    if(s.phase==='ready' && Date.now()-s.checked>600000) await update({phase:'stale'});
+    if(s.phase==='ready' && (Date.now()-s.checked>600000 || (env.httpClaims && !s.companySession))) await update({phase:'stale',companySession:null});
     if(s.phase==='job-auth'){
       const info=await agentCall(key,'/'+encodeURIComponent(s.session));
       if(info.required_actions?.length)return ok({phase:'action',action:safeAction(info.required_actions[0])});
@@ -172,12 +182,12 @@ async function webRoute(req,env){
     }
     return ok({phase:s.phase,code:s.phase==='failed'?s.failureCode:undefined,message:['failed','authenticated','main_reached'].includes(s.phase)?s.message:undefined,checked:s.checked,usage:s.usage?{input_tokens:s.usage.input_tokens,output_tokens:s.usage.output_tokens}:undefined});
   }
-  if(s.phase==='stale' || (s.phase==='ready' && Date.now()-s.checked>600000))throw problem('같은 회사 아이디로 로그인을 다시 확인해 주세요.','SESSION_STALE',401);
+  if(s.phase==='stale' || (s.phase==='ready' && (Date.now()-s.checked>600000 || (env.httpClaims && !s.companySession))))throw problem('같은 회사 아이디로 로그인을 다시 확인해 주세요.','SESSION_STALE',401);
   if(s.phase!=='ready')throw problem('인트라넷에 로그인해 주세요.','AUTH',401);
   if(req.headers.get('x-web-owner')&&req.headers.get('x-web-owner')!==s.owner)throw problem('직원 세션이 변경되었습니다.','AUTH',401);
   const permission={admin:isAdministrator(await registered(s.employee),req,env)};
   if(path==='/employees')return manageEmployees(employees,permission.admin,await payload());
-  return await employeeRoute({path,req,env,db,key,s,device,update,payload,permission});
+  return await employeeRoute({path,req,env,db,key,s,device,update,payload,permission,secret});
 }
 export async function webGateway(req,env){
   try{return await webRoute(req,env);}
@@ -186,7 +196,7 @@ export async function webGateway(req,env){
 
 const allRecords=async(db,owner,kind)=>(await db.prepare('SELECT data FROM web_receipt_state WHERE owner=? AND kind=?').bind(owner,kind).all()).results.map(r=>JSON.parse(r.data));
 const uuid=value=>typeof value==='string'&&/^[0-9a-f-]{36}$/.test(value);
-async function employeeRoute({path,req,env,db,key,s,device,update,payload,permission}){
+async function employeeRoute({path,req,env,db,key,s,device,update,payload,permission,secret}){
   const owner=s.owner;
   const profile=await one(db,owner,'profile','card')||{card:null,epoch:0};
   const user={owner,card:profile.card,epoch:profile.epoch,connected:true,remoteBrowserReady:Boolean(s.session && s.claimant),admin:permission.admin,employee:s.employee};
@@ -200,6 +210,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     return ok({rows});
   }
   if(path==='/connection'){
+    if(env.httpClaims)return ok({phase:'ready'});
     if(!s.session && (env.httpLogin || env.localLogin)){await update({phase:'stale',checked:0});return ok({phase:'stale'});}
     if(unfinished)throw problem('등록 결과를 먼저 확인해 주세요.');
     await update({phase:'working',started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
@@ -219,6 +230,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   }
   if(Date.now()-s.checked>600000&&!unfinished)throw problem('인트라넷 연결을 다시 확인해 주세요.','AUTH',401);
   if(!profile.card)throw problem('법인카드를 먼저 등록해 주세요.');
+  if(env.httpClaims && path.startsWith('/browser/'))throw problem('비용청구 등록은 HTTP로 처리합니다. 화면을 새로고침해 주세요.','HTTP_CLAIMS',410);
   if(['/browser/connect','/browser/status','/browser/respond','/browser/cancel'].includes(path))
     return ok(await browserLink({path,s,key,model:env.OPENAI_BROWSER_MODEL,update,payload,reserve:()=>pilotSlot(db,'browser-sessions',12)}));
   if(path==='/recognitions'){
@@ -273,11 +285,15 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     await put(db,owner,'plan',plan.id,plan);
     return ok({id:plan.id,results});
   }
-  function requireBrowser(){
+  function requireClaimSession(){
+    if(env.httpClaims){
+      if(!s.companySession)throw problem('같은 회사 아이디로 다시 로그인해 주세요.','SESSION_STALE',401);
+      return;
+    }
     if(!(s.session && s.claimant))throw problem('비용청구 등록을 위해 같은 직원으로 원격 브라우저를 연결해 주세요.','HTTP_CLAIMS_UNAVAILABLE');
   }
   if(path==='/jobs'){
-    requireBrowser();
+    requireClaimSession();
     const {planId,budgetMonth}=await payload();
     if(job?.id===planId&&job.device===device)return ok(publicJob(job));
     if(unfinished)throw problem('이전 등록 작업의 결과를 먼저 확인해 주세요.');
@@ -293,7 +309,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       if(rows.some(r=>history.some(h=>h.hash===r.hash)))throw problem('이미 등록된 영수증입니다.');
     }else if(rows.some(r=>r.category==='learning'||period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)
       throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
-    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month,personalTest,card:p.card,rows,status:'running',stage:'begin',previous:s.previous},job?.rev);
+    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month,personalTest,card:p.card,rows,status:'running',stage:'begin',...(env.httpClaims?{transport:'http'}:{previous:s.previous})},job?.rev);
     return ok(publicJob(next));
   }
   const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);
@@ -309,12 +325,28 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   }
   if(match[2]==='retry'){
     if(job.status==='done'||job.status==='running')return ok(publicJob(job));
-    requireBrowser();
+    requireClaimSession();
     // An uncertain save can only be followed by an independent read.
     return ok(publicJob(await change({status:'running',error:null,stage:job.mayHaveSaved?'recheck':'begin',previous:s.previous})));
   }
   if(job.status!=='running')return ok(publicJob(job));
-  requireBrowser();
+  requireClaimSession();
+  if(env.httpClaims){
+    const checkAccess=async()=>{
+      const session=await one(db,device,'session',pin);
+      if(session?.phase!=='ready' || session.owner!==owner || Date.now()-session.checked>600000 || !await registration(env.employeeDB || db,s.employee))
+        throw problem('직원 인증을 다시 확인해 주세요.','SESSION_STALE',401);
+      const currentProfile=await one(db,owner,'profile','card');
+      if(currentProfile?.epoch!==job.epoch || currentProfile?.card?.first!==job.card.first || currentProfile?.card?.last!==job.card.last)
+        throw problem('법인카드 설정이 변경되었습니다. 영수증을 다시 검토해 주세요.');
+    };
+    try{
+      const state=await openSession(secret,s.employee,s.companySession);
+      const request=budgetClient(state,async current=>update({companySession:await sealSession(secret,s.employee,current)}),env.companyFetch);
+      return ok(publicJob(await advanceHttpClaim({db,s,job,request,entry:budgetEntry(env,permission.admin),checkAccess})));
+    }
+    catch(e){if(e.code==='SESSION_STALE')await update({phase:'stale',companySession:null});throw e;}
+  }
   return ok(publicJob(await advanceClaim({db,key,s,job,update,httpSession:Boolean(env.httpLogin || env.localLogin)})));
 }
 function publicJob(j){return {id:j.id,batchId:j.batchId,epoch:j.epoch,status:j.status,error:j.error||null,

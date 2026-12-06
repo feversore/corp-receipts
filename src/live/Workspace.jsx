@@ -3,7 +3,6 @@ import { call } from './api.mjs'
 import { Local, photo } from '../domain/photos.mjs'
 import { rowsForPhoto, receiptImage } from '../domain/images.mjs'
 import { BusyOverlay, ErrorPage, FlowDialog } from './FlowFeedback.jsx'
-import BrowserLink from './BrowserLink.jsx'
 import { countsMatch, koreaDay, shiftMonth } from '../domain/rules.mjs'
 import Settings, { CardForm, UserApproval } from './Settings.jsx'
 import { PhotoAdd, PhotoMenuItems, ReceiptHome, ReceiptList, Thumbnail } from './ReceiptViews.jsx'
@@ -28,7 +27,6 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     try{return await call(path,data,user.owner)}
     catch(e){
       if(e.status===401 || e.status===403)invalidate(e)
-      if(e.code==='HTTP_CLAIMS_UNAVAILABLE')setUser(u=>({...u,remoteBrowserReady:false}))
       throw e
     }
   }
@@ -73,7 +71,6 @@ export default function Workspace({session,restoring,invalidate,logout}) {
       if(document.hidden || !active)return
       try{const r=await call('/session',{},user.owner);if(active){
         if(r.user.owner!==user.owner || r.user.admin!==user.admin)invalidate()
-        else setUser(u=>u.remoteBrowserReady===r.user.remoteBrowserReady?u:{...u,remoteBrowserReady:r.user.remoteBrowserReady})
       }}
       catch(e){if(active && [401,403].includes(e.status))invalidate(e)}
     }
@@ -93,13 +90,12 @@ export default function Workspace({session,restoring,invalidate,logout}) {
         if(job.status==='done'){
           const {show}=await request('/jobs/'+job.id+'/notice')
           if(!active)return
-          const next=await storage.complete(user.owner,job.testResult && !job.testResult.passed ? {...job,receiptIds:[]} : job)
+          const next=await storage.complete(user.owner,job.testResult ? {...job,receiptIds:[]} : job)
           if(active){
             setBatch(next);setPage(show && !job.testResult?'review':'home')
             if(show)setModal(job.testResult?{type:'test',...job.testResult}:{type:'done',rows:(batch.plan?.results || []).filter(row=>row.status==='eligible')})
           }
         }else{
-          if(job.status==='reauth')setUser(u=>({...u,remoteBrowserReady:false}))
           const next=await storage.job(user.owner,job)
           if(active){setBatch(next);setFailure({title:'저장 결과 확인 중',message:job.error?.message || '인트라넷 저장 결과를 확인하고 있습니다.'})}
         }
@@ -171,14 +167,6 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     const job=await request(path,{planId:batch.plan.id,...(personalTest && {budgetMonth})})
     setBatch(await storage.job(user.owner,job));setRestore(n=>n+1)
   }
-  async function startRegistration(){
-    if(user.remoteBrowserReady===false){
-      const result=await request('/browser/connect')
-      setModal({type:'browser',initial:result})
-      return
-    }
-    await save()
-  }
   function saveCard(card){return run(async()=>{
     const r=await request('/card',card)
     setUser(r.user)
@@ -209,10 +197,9 @@ export default function Workspace({session,restoring,invalidate,logout}) {
       {page==='review' && <>
         {personalTest && <div className="account"><label>테스트 예산 기준월<input type="month" value={selectedMonth} disabled={Boolean(batch.job)} onChange={e=>setBudgetMonth(e.target.value)}/></label>
           <p>{selectedMonth.replace('-','')}/팀별월정기예산/전략기획팀 · 개인카드 · 면세</p>
-          <p>원본 결제일로 저장을 한 번 눌러 기준월 오류를 확인합니다. 결제월과 다른 예산을 선택해 주세요.</p></div>}
-        {user.remoteBrowserReady===false && <p>처음 진행할 때 원격 브라우저를 연결합니다. 회사 로그인이 필요할 수 있습니다.</p>}
-        <ReceiptList rows={eligible} label={personalTest?'접근 테스트 대상':'등록 예정'} processing={processing} action={<button className="primary" disabled={processing||!eligible.length||(personalTest&&!batch.job&&!monthMismatch)} onClick={()=>run(startRegistration,user.remoteBrowserReady===false?'원격 브라우저 연결 중':'인트라넷 등록 중')}>
-      {saving?'인트라넷 처리 중':batch?.job?.status==='uncertain'?'저장 결과 재조회':personalTest?'원격 브라우저 접근 테스트':'인트라넷 등록'}</button>}/></>}
+          <p>결제월과 다른 예산을 선택하세요. 회사 예산과 청구 목록을 조회한 뒤 저장 전에 중단합니다.</p></div>}
+        <ReceiptList rows={eligible} label={personalTest?'접근 테스트 대상':'등록 예정'} processing={processing} action={<button className="primary" disabled={processing||!eligible.length||(personalTest&&!batch.job&&!monthMismatch)} onClick={()=>run(save,'인트라넷 등록 중')}>
+      {saving?'인트라넷 처리 중':batch?.job?.status==='uncertain'?'저장 결과 재조회':personalTest?'HTTP 예산 조회 테스트':'인트라넷 등록'}</button>}/></>}
       {page==='history' && (history
         ? <><PhotoAdd disabled={processing} onClick={()=>choose(category)}/><ReceiptList rows={history} label="전체 등록 완료" emptyMessage="이 앱에서 인트라넷 등록을 완료한 영수증이 없습니다."/></>
         : busy ? <p role="status">등록 내역을 불러오는 중…</p>
@@ -223,17 +210,13 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     {error && <p role="alert" className="notice">{error}</p>}
     {page==='photos' && <footer><button className="primary" disabled={processing||!visiblePhotos.length} onClick={()=>run(upload,'영수증 판독 중')}>영수증 업로드</button></footer>}
     </div>
-    {modal?.type==='browser' && <BrowserLink initial={modal.initial} account={user.employee} request={request} continueLabel={personalTest?'접근 테스트 계속':'인트라넷 등록 계속'} onClose={()=>setModal(null)} onReady={proceed=>{
-      setUser(u=>({...u,remoteBrowserReady:true}));setModal(null)
-      if(proceed)run(save,'인트라넷 등록 중')
-    }}/>}
-    {modal && modal.type!=='browser' && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',upload:'판독 결과',done:'등록 결과',test:'원격 브라우저 접근 테스트 결과',reset:'초기화 확인'}[modal.type]} onClose={()=>modal.type==='done'?go('home'):setModal(null)}>
+    {modal && !busy && <FlowDialog menu={modal.type==='menu'} anchor={modal.anchor} label={{menu:'사진 추가 방법',upload:'판독 결과',done:'등록 결과',test:'예산 조회 테스트 결과',reset:'초기화 확인'}[modal.type]} onClose={()=>modal.type==='done'?go('home'):setModal(null)}>
       {modal.type==='menu' && <PhotoMenuItems onPick={key=>{setModal(null);inputs.current[key]?.click()}}/>}
       {modal.type==='upload' && <><h2>{modal.count?'업로드 완료':'등록 대상 0건'}</h2><p>등록 대상 {modal.count}건 · 제외 {modal.excluded}건</p>{modal.reason&&<p>{modal.reason}</p>}
         <button className="primary" onClick={()=>go(modal.count?'review':'photos')}>{modal.count?'확인':'돌아가기'}</button></>}
       {modal.type==='done' && <><h2>영수증 등록 완료</h2><button className="primary" onClick={()=>go('home')}>확인</button></>}
-      {modal.type==='test' && <><h2>{modal.passed?'원격 브라우저 접근 성공':'기준월 알림 미확인'}</h2>
-        <p>{modal.alert || '예상한 기준월 오류를 확인하지 못했습니다.'}</p><p>재조회 결과 기존 청구 행과 합계가 그대로입니다.</p>
+      {modal.type==='test' && <><h2>{modal.readOnly?'예산 조회 완료':'테스트 결과'}</h2>
+        <p>{modal.readOnly ? `${modal.month} 전략기획팀 청구 내역 ${modal.count}건을 확인했습니다. 영수증 결제월이 달라 저장 요청을 보내지 않았습니다.` : modal.alert}</p>
         <button className="primary" onClick={()=>go('home')}>확인</button></>}
       {modal.type==='reset' && <><h2>사용내역 초기화</h2><p>현재 작업 사진과 등록 예정 목록을 비울까요?</p><button className="primary" onClick={()=>run(async()=>{
         const r=await request('/reset');setUser(r.user);setBatch(await storage.reset(user.owner,r.user.epoch));go('home')

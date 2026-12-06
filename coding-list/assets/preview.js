@@ -22,7 +22,7 @@ if(key==='review' && readPreview('category')==='learning'){
   const summary=document.createElement('p');
   summary.textContent='테스트 예산 202610/팀별월정기예산/전략기획팀 · 개인카드 · 면세';
   document.querySelector('main').prepend(summary);
-  document.querySelector('[data-act="submit"]').textContent='원격 브라우저 접근 테스트';
+  document.querySelector('[data-act="submit"]').textContent='HTTP 예산 조회 테스트';
 }
 if(key==='done')writePreview('registered:'+ (readPreview('category') || 'lunch'),true);
 const activeStage = Object.keys(stagePages).find(stage => stagePages[stage].includes(key));

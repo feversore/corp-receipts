@@ -7,3 +7,6 @@ dist/
 !.env.example
 
 /.local-https*/
+/.local-employees.sqlite*
+/.codex/
+/.vscode/

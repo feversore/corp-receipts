@@ -1,17 +1,17 @@
 const { webcrypto } = require('node:crypto')
 const http = require('undici')
-const { openLocalDatabase } = require('./local-db.cjs')
+const { openLocalDatabase, employeeDatabaseFile } = require('./local-db.cjs')
 const { createDevelopmentLogin } = require('./development-login.cjs')
-async function configure() {
+async function configure(options) {
   for (const name of ['Request','Response','Headers','fetch']) globalThis[name] ||= http[name]
   globalThis.Blob ||= require('node:buffer').Blob
   globalThis.crypto ||= webcrypto
   globalThis.btoa ||= text=>Buffer.from(text,'binary').toString('base64')
   const { webGateway } = await import('./gateway.mjs')
-  return { webGateway, DB:await openLocalDatabase() }
+  return { webGateway, DB:await openLocalDatabase(), employeeDB:options.employeeDB || await openLocalDatabase(employeeDatabaseFile) }
 }
 
-function createLocalApi(options) {
+function createLocalApi(options={}) {
   let runtime
   const login = createDevelopmentLogin(options)
   return async function handleLocal(req,res) {
@@ -25,7 +25,7 @@ function createLocalApi(options) {
       res.end(JSON.stringify(initial?(route==='status'?{phase:'idle'}:{ok:true}):{message:'휴대폰에서 실제 인트라넷에 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.'}))
       return
     }
-    const { webGateway, DB } = await (runtime ||= configure())
+    const { webGateway, DB, employeeDB } = await (runtime ||= configure(options))
     const headers = new Headers(req.headers)
     // Local requests do not receive the production dispatcher's trusted identity.
     headers.delete('oai-authenticated-user-id')
@@ -40,8 +40,8 @@ function createLocalApi(options) {
     const request = new Request(url, { method:req.method,headers,
       ...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)}) })
     const response = await webGateway(request,{
-      DB, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
-      localLogin:{codeRequired:!loopback, perform:(device,action,body)=>login.perform(device,action,body,loopback), close:login.close, waiting:login.waiting},
+      DB, employeeDB, OPENAI_API_KEY:process.env.OPENAI_API_KEY,
+      localLogin:{codeRequired:!loopback, checkAccess:input=>login.checkAccess(input,loopback), perform:login.perform, close:login.close, waiting:login.waiting},
       logLoginFailure: trace => console.info('[OpenAI login trace]', JSON.stringify(trace)),
       OPENAI_OCR_MODEL:process.env.OPENAI_OCR_MODEL,
       OPENAI_BROWSER_MODEL:process.env.OPENAI_BROWSER_MODEL

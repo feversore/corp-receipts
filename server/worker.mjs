@@ -1,12 +1,13 @@
 import assets from 'receipt-build-assets'
 import { mySiteIdPage } from './my-site-id.mjs'
 import { webGateway } from './gateway.mjs'
+import { createWorkerHttpLogin } from './worker-http-login.mjs'
 
 export default {
   async fetch(request, env) {
     const {pathname} = new URL(request.url)
     if (pathname==='/my-site-id' || pathname==='/my-site-id/') return mySiteIdPage(request)
-    if (pathname.startsWith('/api/web/')) return webGateway(request, env)
+    if (pathname.startsWith('/api/web/')) return webGateway(request, {...env,httpLogin:createWorkerHttpLogin()})
     if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405})
     const filename = pathname==='/' || pathname==='/web/' ? '/web/index.html' : pathname
     const asset = assets[filename]

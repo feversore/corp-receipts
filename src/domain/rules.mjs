@@ -1,4 +1,4 @@
-export const categories = {lunch:'중식대', meet:'일반회의비', night:'야근식대'};
+export const categories = {lunch:'중식대', meet:'일반회의비', night:'야근식대', learning:'자기계발비'};
 export const koreaDay = (now=new Date()) => new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
 export function validDate(s) {return typeof s==='string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s;}
 export function shiftMonth(m,n) {const d=new Date(m+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7);}
@@ -32,6 +32,13 @@ export function duplicate(a,b) {
   return 'same';
 }
 export function classify(r,card,records,day=koreaDay()) {
+  if(r.category==='learning'){
+    if(r.manualReview || !validDate(r.date) || !r.merchant.trim() || !money(r.total) || r.total===0)
+      return {status:'unreadable',reason:'개인 영수증의 날짜·상호·합계를 확인할 수 없습니다.'};
+    if(r.cancelled || r.date>day)return {status:'excluded',reason:'취소·환불 전표 또는 미래 결제일입니다.'};
+    if(records.some(other=>other.hash===r.hash))return {status:'excluded',reason:'이미 담거나 등록한 영수증입니다.'};
+    return {status:'eligible',reason:''};
+  }
   if(!/^\d{4}$/.test(r.first))return {status:'unreadable',reason:'영수증의 카드번호 앞 4자리를 확인할 수 없습니다. 카드번호 줄이 선명하게 보이도록 다시 촬영해 주세요.'};
   if(!readable(r))return {status:'unreadable',reason:'영수증을 읽지 못했습니다. 사진을 다시 선택해 주세요.'};
   if(r.cancelled)return {status:'excluded',reason:'취소·환불 전표입니다.'};

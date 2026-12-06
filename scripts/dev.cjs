@@ -13,8 +13,8 @@ const ipv4 = addr => (addr || '').replace(/^::ffff:/,'')
 const mime = {html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',png:'image/png',svg:'image/svg+xml'}
 const appPages = new Set(['/','/index.html','/web','/web/','/web/index.html'])
 
-function createDevServer({code,tls,directLogin} = {}) {
-  const handleWeb = createLocalApi({code,directLogin})
+function createDevServer({code,tls,directLogin,employeeDB} = {}) {
+  const handleWeb = createLocalApi({code,directLogin,employeeDB})
   const compiling = new Map()
   function bundle(entry) {
     if (!compiling.has(entry)) {

@@ -34,35 +34,20 @@ async function run(){
   }
   const {webGateway}=await import('../server/gateway.mjs')
   const {safeAction}=await import('../server/agent.mjs')
-  const {devicePermissions,manageDevices}=await import('../server/devices.mjs')
+  const {registration,isAdministrator,manageEmployees}=await import('../server/employees.mjs')
   const {period,classify,duplicate}=await import('../src/domain/rules.mjs')
   const {recognizeOpenAI}=await import('../server/recognition.mjs')
   const origin='https://receipts.example',company='https://world.pionnet.co.kr:8096'
   const db=await openLocalDatabase(),env={DB:db,OPENAI_API_KEY:'fixture',RECEIPT_OWNER_SITE_SUBJECT:'site-owner'}
-  const req=new Request(origin,{headers:{'oai-authenticated-user-id':'site-owner'}})
-  assert.equal((await devicePermissions(db,'feversore','owner',req,env)).admin,true)
-  assert.equal((await devicePermissions(db,'FEVERSORE','other',req,env)).admin,false)
-  assert.equal((await devicePermissions(db,'feversore','another',new Request(origin),env)).admin,false)
-  const pendingDevice=await devicePermissions(db,'employee','device-a',req,env)
-  assert.equal(pendingDevice.admin,false)
-  assert.equal((await manageDevices(db,false,{action:'list'})).status,403)
-  const another = await devicePermissions(db,'other','device-b',req,env)
-  const list = async()=> (await (await manageDevices(db,true,{action:'list'})).json()).users
-  assert.deepEqual(await list(),[])
-  assert.equal(pendingDevice.employee,'employee')
-  assert.equal((await manageDevices(db,true,{action:'approve',code:pendingDevice.code})).status,400)
-  assert.equal((await manageDevices(db,true,{action:'approve',employee:'employee',code:another.code})).status,404)
-  assert.equal((await devicePermissions(db,'other','device-b',req,env)).approved,false)
-  assert.equal((await manageDevices(db,true,{action:'approve',employee:'employee',code:pendingDevice.code.match(/.{4}/g).join('-')})).status,200)
-  const second = await devicePermissions(db,'employee','device-c',req,env)
-  assert.equal(second.approved,false)
-  assert.equal((await manageDevices(db,true,{action:'approve',employee:'employee',code:second.code})).status,200)
-  assert.deepEqual(await list(),['employee'])
-  assert.equal((await devicePermissions(db,'employee','device-a',req,env)).approved,true)
-  await manageDevices(db,true,{action:'revoke',employee:'employee'})
-  assert.equal((await devicePermissions(db,'employee','device-a',req,env)).approved,false)
-  assert.deepEqual(await list(),[])
-  assert.equal((await devicePermissions(db,'employee','device-c',req,env)).approved,false)
+  await db.prepare('INSERT INTO employee_registration(employee,is_admin) VALUES(?,1)').bind('admin-fixture').run()
+  const admin=await registration(db,'admin-fixture')
+  const siteOwner=new Request(origin,{headers:{'oai-authenticated-user-id':'site-owner'}})
+  assert.equal(isAdministrator(admin,siteOwner,env),true)
+  assert.equal(isAdministrator(admin,new Request(origin),env),false)
+  assert.equal(isAdministrator(admin,siteOwner,{DB:db}),false)
+  assert.equal(isAdministrator(await registration(db,'other'),siteOwner,env),false)
+  assert.equal((await manageEmployees(db,true,{action:'revoke',employee:'admin-fixture'})).status,404)
+  await manageEmployees(db,true,{action:'approve',employee:'A01'})
   assert.throws(()=>safeAction({type:'computer_use_approval_request',request:{type:'browser_authentication',credential_origin:'https://example.com'}}))
   assert.equal(period('2026-12-10','2026-12-25'),'waiting')
   assert.equal(period('2026-12-10','2026-12-26'),'eligible')
@@ -92,12 +77,14 @@ async function run(){
   const loginReport={origin:company,employee:'A01',claimant:'테스트직원',screen:'비용청구'};
   const receipt={merchant:'테스트 식당',business:'1234567890',date:'2026-11-25',total:11000,first:'0456',net:null,vat:null,approval:'00000001',approvedAt:'12:05',paidAt:'12:05',manualReview:false,cancelled:false};
   const actual={key:'42',claimant:'테스트직원',category:'lunch',date:receipt.date,business:receipt.business,merchant:receipt.merchant,total:11000,net:10000,vat:1000,usage:'법인(0007)',last:'0007'};
-  const pending=(type)=>({type:'computer_use_approval_request',request_id:type,request:type==='access'?{type:'browser_origin_access',origin:company}:{type:'browser_authentication',credential_origin:company,options:[],fields:[{id:'pw',label:'비밀번호',type:'password',required:true}]}});
+  const personal={...receipt,date:'2026-10-06',merchant:'책 & 배움',business:null,first:null,total:15000};
+  let personalRun=false,personalClicks=0,alertText='2번째 행의 사용날짜는 기준월[2026-11]에 해당하지 않는 날짜입니다',changed=false,badDraft=false;
+  const pending=(type)=>({type:'computer_use_approval_request',request_id:type,request:type==='access'?{type:'browser_origin_access',origin:company}:{type:'browser_authentication',credential_origin:company,options:[],fields:[{id:'login_id',label:'회사 아이디',type:'text'},{id:'pw',label:'비밀번호',type:'password',required:true}]}});
   globalThis.fetch=async(url,opt)=>{
     const path=new URL(url).pathname,body=opt.body&&JSON.parse(opt.body);
     if(path === '/v1/responses'){
       assert.equal(body.store,false);assert.equal(body.text.format.strict,true);assert.equal(body.input[0].content[1].type,'input_image');
-      ocrCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({receipts:[{...receipt,prefixPosition:'visible_start',cardSource:'payment'}]})}]}]});
+      ocrCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({receipts:[{...(personalRun?personal:receipt),prefixPosition:'visible_start',cardSource:'payment'}]})}]}]});
     }
     if(path==='/v1/agents/sessions'){assert.deepEqual(body.environment.network.allowed_domains,['world.pionnet.co.kr']);turn=1;state='access';return Response.json({id:'S'});}
     if(path.endsWith('/events')){
@@ -105,6 +92,7 @@ async function run(){
       else{
         task=event.input[0].content[0].text;turn++;
         if(task.includes('single authorized Save')){saves++;throw Error('lost reply');}
+        if(task.includes('Click 저장 exactly once'))personalClicks++;
         if(task.includes('Read only. Open a fresh'))reads++;
       }
       return Response.json({});
@@ -114,32 +102,41 @@ async function run(){
     if(path.endsWith('/items')){
       const r=task?{origin:company,employee:'A01',budget:'202611/팀별월정기예산/전략기획팀',nonce:task.match(/nonce ([0-9a-f-]{36})/)[1]}:loginReport;
       if(task.includes('No Save.'))r.drafts=[actual];
+      else if(task.includes('This is a month validation test')){
+        assert.ok(task.includes('"date":"2026-10-06"') && task.includes('"merchant":"책 & 배움"'));
+        if(task.includes('Do not save.'))r.drafts=[{date:personal.date,merchant:personal.merchant,total:personal.total,claimant:loginReport.claimant,
+          category:'자기계발비',usage:'개인카드',business:'',cardNumberEmpty:true,taxExempt:!badDraft}];
+        else Object.assign(r,{clicked:true,alertText});
+      }
+      else if(changed)r.snapshot={rows:[actual,{...actual,key:'43'}],count:2,total:22000};
       else if(task)r.snapshot={rows:saves?[actual]:[],count:saves,total:saves*11000};
       return Response.json({data:[{type:'computer_use_call',status:'completed',turn_id:'T'+turn},{role:'assistant',type:'message',status:'completed',phase:'final_answer',content:[{type:'output_text',text:JSON.stringify(r)}]}]});
     }
     throw Error('Unexpected fixture path '+path);
   };
-  async function post(path,body={},otherCookie=null){
+  async function post(path,body={},otherCookie=null,headers={}){
     const image=body instanceof Uint8Array;
-    const req=new Request(origin+'/api/web/'+path,{method:'POST',headers:{origin,cookie:otherCookie??cookies,'content-type':image?'image/png':'application/json'},body:image?body:JSON.stringify(body)});
+    const req=new Request(origin+'/api/web/'+path,{method:'POST',headers:{origin,cookie:otherCookie??cookies,'content-type':image?'image/png':'application/json',...headers},body:image?body:JSON.stringify(body)});
     const r=await webGateway(req,env);
     const cookie=r.headers.get('set-cookie');if(cookie)cookies=cookie.split(';')[0];
     return {status:r.status,...await r.json()};
   }
-  await post('bootstrap');await post('connect');
+  await post('bootstrap');
+  assert.equal((await post('connect',{account:'unlisted'})).code,'REGISTRATION_REQUIRED');
+  assert.equal(turn,0);
+  await post('connect',{account:'A01'});
   assert.equal((await post('history')).status,401);
   assert.equal((await post('session')).status,401);
   assert.equal((await post('status')).action.type,'browser_origin_access');
   await post('respond',{requestId:'access',decision:'approve'});
   assert.equal((await post('status')).action.type,'browser_authentication');
-  await post('respond',{requestId:'login',values:{pw:'synthetic-fixture'}});
+  assert.equal((await post('respond',{requestId:'login',values:{login_id:'other',pw:'fixture'}})).code,'ACCOUNT_CHANGED');
+  assert.equal(state,'login');
+  await post('respond',{requestId:'login',values:{login_id:'A01',pw:'synthetic-fixture'}});
   assert.equal((await post('status')).phase,'ready');
-  assert.equal((await post('session')).status,403);
-  assert.equal((await post('history')).status,403);
-  const device=await post('device');
-  assert.equal(device.admin,false);
-  assert.equal((await post('devices',{action:'approve',code:device.code})).status,403);
-  await db.prepare('UPDATE device_request SET approved=1 WHERE code=?').bind(device.code).run();
+  assert.equal((await post('session')).user.admin,false);
+  assert.equal((await post('session')).user.card,null);
+  assert.equal((await post('employees',{action:'approve',employee:'other'})).status,403);
   assert.equal((await post('session',{},'')).status,401);
   const otherRow={hash:'other-receipt',merchant:'다른 직원',date:'2026-11-25',total:33000};
   await db.prepare("INSERT INTO web_receipt_state(owner,kind,id,revision,data) VALUES(?,'registered',?,1,?)").bind('other-owner',otherRow.hash,JSON.stringify(otherRow)).run();
@@ -168,7 +165,54 @@ async function run(){
   assert.ok(stored.some(r=>r.kind==='registered'))
   assert.ok(!JSON.stringify(stored).includes('synthetic-fixture'))
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM claim_lock').first()).n,0)
+  personalRun=true;
+  const ocr=await post('recognitions',Uint8Array.from([...photo,99]));
+  const input={id:crypto.randomUUID(),source:ocr.source,index:0,category:'learning',date:'2026-11-06',merchant:'변경',total:1};
+  const planFor=(items)=>post('plans',{batchId:crypto.randomUUID(),epoch:1,rows:items});
+  assert.equal((await planFor([input,{...input,id:crypto.randomUUID(),category:'lunch'}])).status,409);
+  assert.equal((await planFor([{...input,category:'lunch'}])).results[0].status,'unreadable');
+  async function startTest(){
+    const p=await planFor([input]);
+    assert.equal(p.results[0].status,'eligible');
+    assert.equal(p.results[0].date,personal.date);assert.equal(p.results[0].merchant,personal.merchant);assert.equal(p.results[0].total,15000);
+    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-10'})).status,409);
+    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-11'})).status,'running');
+    const path='jobs/'+p.id;
+    await post(path);await post(path);
+    return path;
+  }
+  badDraft=true;
+  let personalJob=await startTest();
+  assert.equal((await post(personalJob)).status,'failed');assert.equal(personalClicks,0);
+  await post(personalJob+'/cancel-unsent');
+  badDraft=false;personalJob=await startTest();
+  await post(personalJob);await post(personalJob);
+  changed=true;assert.equal((await post(personalJob)).status,'uncertain');
+  changed=false;await post(personalJob+'/retry');await post(personalJob);
+  assert.deepEqual((await post(personalJob)).testResult,{passed:true,month:'2026-11',alert:alertText});
+  assert.equal(personalClicks,1);
+  alertText='2번째 행의 사용날짜는 기준월[2026-10]에 해당하지 않는 날짜입니다';
+  personalJob=await startTest();await post(personalJob);await post(personalJob);
+  assert.equal((await post(personalJob)).testResult.passed,false);
+  assert.deepEqual((await post('history')).rows,history.rows);
   assert.equal((await post('logout')).ok,true)
-  assert.equal((await post('devices',{action:'list'})).status,401)
+  assert.equal((await post('employees',{action:'list'})).status,401)
+  task=''
+  async function signInAsManager(){
+    await post('connect',{account:'admin-fixture'})
+    await post('respond',{requestId:'access',decision:'approve'})
+    await post('respond',{requestId:'login',values:{login_id:'admin-fixture',pw:'fixture'}})
+    return post('status')
+  }
+  assert.equal((await signInAsManager()).code,'ACCOUNT_CHANGED')
+  assert.equal((await post('session')).status,401)
+  loginReport.employee='admin-fixture'
+  assert.equal((await signInAsManager()).phase,'ready')
+  for(const subject of ['','another-subject','site-owner']){
+    const headers={'oai-authenticated-user-id':subject}
+    const allowed=subject==='site-owner'
+    assert.equal((await post('session',{},null,headers)).user.admin,allowed)
+    assert.equal((await post('employees',{action:'list'},null,headers)).status,allowed?200:403)
+  }
 }
 run().then(()=>console.log('통과 · 로그인·승인·판독·등록·단절 재조회·중복·권한·월 경계')).catch(e=>{console.error(e);process.exitCode=1})

@@ -2,7 +2,7 @@ import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTas
 import {normalize, readable, classify, categories, period, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
-import {devicePermissions, manageDevices} from './devices.mjs';
+import {registration, isAdministrator, manageEmployees, initializeHostedRegistration} from './employees.mjs';
 export const ok=(body,status=200,headers={})=>Response.json(body,{status,headers:{'cache-control':'no-store',...headers}});
 const problem=(message,code='WEB',status=409)=>Object.assign(Error(message),{code,status});
 const hex=b=>Array.from(new Uint8Array(b),c=>c.toString(16).padStart(2,'0')).join('');
@@ -26,47 +26,74 @@ async function webRoute(req,env){
   if(req.method!=='POST'||req.headers.get('origin')!==url.origin)return ok({message:'요청 주소를 확인해 주세요.'},403);
   if(!env.DB)return ok({message:'서버 데이터베이스 설정이 필요합니다.'},503);
   const db=env.DB, key=env.OPENAI_API_KEY;
+  const direct=env.httpLogin || env.localLogin;
   let secret=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-pion-web=([0-9a-f]{64})(?:;|$)/)?.[1];
   if(path==='/bootstrap'){
+    if(env.httpLogin)await initializeHostedRegistration(db,env.RECEIPT_INITIAL_ADMIN_ID);
     secret ||= hex(crypto.getRandomValues(new Uint8Array(32)));
-    return ok({ok:true,...(env.localLogin && {loginMethod:'http',accessCodeRequired:env.localLogin.codeRequired})},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
+    return ok({ok:true,...(direct && {loginMethod:'http',accessCodeRequired:Boolean(env.localLogin?.codeRequired)})},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
   }
   if(!secret)throw problem('브라우저 쿠키를 확인해 주세요.','AUTH',401);
   const device=await hash(secret);
   let s=await one(db,device,'session',pin);
   const payload=async()=>{if(!req.headers.get('content-type')?.startsWith('application/json'))throw problem('요청 형식을 확인해 주세요.');const raw=await req.text();if(raw.length>160000)throw problem('요청이 너무 큽니다.');return JSON.parse(raw);};
   const update=async patch=>(s=await put(db,device,'session',pin,{...s,...patch}));
+  const employees=env.employeeDB || db;
+  async function registered(account) {
+    const entry=typeof account==='string' && /^[-A-Za-z0-9_]{1,40}$/.test(account) && await registration(employees,account);
+    if(!entry)throw problem('사용자 등록이 필요합니다.','REGISTRATION_REQUIRED',403);
+    return entry;
+  }
   if(path==='/logout'){
     // Invalidate the session locally even if upstream cleanup is unavailable.
     const remote = s?.session;
     env.localLogin?.close(device);
-    if(s) await update({phase:'signed-out',owner:null,employee:null,session:null,checked:0,authSubmitted:false});
+    if(s) await update({phase:'signed-out',owner:null,employee:null,loginAccount:null,session:null,checked:0,authSubmitted:false});
     if(remote && key) await agentCall(key,'/'+encodeURIComponent(remote),'DELETE').catch(()=>{});
     return ok({ok:true});
   }
-  if(env.localLogin && (path==='/connect' || path==='/respond')){
-    const start=path==='/connect', input=await payload();
+  let input, account;
+  if(path==='/connect'){
+    input=await payload();
     if(!input || typeof input!=='object' || Array.isArray(input))throw problem('로그인 입력을 확인해 주세요.','INVALID_INPUT',400);
+    env.localLogin?.checkAccess(input);
+    account=typeof input.account==='string' ? input.account.trim() : '';
+    await registered(account);
+    if((s?.owner && account!==s.employee) || (['working','opening','credentials','job-auth'].includes(s?.phase) && account!==s.loginAccount))
+      throw problem('로그아웃 후 다른 회사 아이디로 연결해 주세요.','ACCOUNT_CHANGED');
+  }
+  // Recheck the same employee before continuing a pending remote or local login.
+  if(path==='/respond' || (path==='/status' && ['working','job-auth','opening','credentials','ready'].includes(s?.phase))){
+    if(!s)throw problem('인트라넷에 로그인해 주세요.','AUTH',401);
+    await registered(s.loginAccount || s.employee);
+  }
+  if(direct && (path==='/connect' || (path==='/respond' && !(s?.phase==='job-auth' && s.session)))){
+    const start=path==='/connect';
+    if(!start)input=await payload();
     if(s?.phase==='ready' && Date.now()-s.checked<=600000)return ok({phase:'ready'});
     if(s?.phase==='opening' && Date.now()-s.started<=90000)throw problem('로그인 요청을 처리하고 있습니다.','BUSY');
     if(!start && s?.phase!=='credentials')throw problem('로그인을 다시 시작해 주세요.','SESSION_EXPIRED');
-    await update({phase:'opening',started:Date.now(),checked:0,session:null});
+    if(!start && Date.now()-s.started>300000)throw problem('회사 로그인 시간이 지났습니다.','SESSION_EXPIRED');
+    if(!start && (!s.loginAccount || input?.account!==s.loginAccount))throw problem('처음 입력한 회사 아이디를 확인해 주세요.','ACCOUNT_CHANGED');
+    if(!start && (typeof input.password!=='string' || !input.password || input.password.length>1024))throw problem('비밀번호를 확인해 주세요.','INVALID_CREDENTIAL_INPUT',400);
+    await update({phase:'opening',loginAccount:start?account:s.loginAccount,started:Date.now(),checked:0,session:null});
     let result;
     try {
-      const body=start?{accessCode:input.accessCode}:{requestId:'http-login',values:{login_id:input.account,password:input.password}};
-      result=await env.localLogin.perform(device,start?'start':'respond',body);
+      const body=start?{}:{requestId:'http-login',values:{login_id:s.loginAccount,password:input.password}};
+      result=await direct.perform(device,start?'start':'respond',body);
     } catch(e){
       await update({phase:'failed',message:e.message,failureCode:e.code});
       throw e;
     }
     if(!start && result.phase==='authenticated' && result.submission?.outcome==='main_redirect'){
-      const employee=input.account, owner=await hash('pionnet:'+employee);
+      const employee=s.loginAccount, owner=await hash('pionnet:'+employee);
+      await registered(employee);
       if(s.owner && s.owner!==owner){
         await update({phase:'failed',failureCode:'ACCOUNT_CHANGED',message:'처음 로그인한 회사 계정으로 다시 연결해 주세요.'});
         return ok({phase:'failed',code:s.failureCode,message:s.message});
       }
       await update({phase:'ready',employee,owner,claimant:null,checked:Date.now(),failureCode:null});
-      return ok({phase:'ready'});
+      return ok({phase:'ready',loginSucceeded:true});
     }
     if(result.phase==='authenticated')result={...result,message:'회사 화면에서 로그인 상태를 확인했습니다. 웹앱에 연결할 직원 계정은 확인하지 못했습니다.'};
     await update({phase:result.phase,message:result.message || null,failureCode:result.code || null});
@@ -78,12 +105,12 @@ async function webRoute(req,env){
     if(s?.phase==='ready' && Date.now()-s.checked<=600000)return ok({phase:'ready'});
     if(s?.phase==='ready') await update({phase:'stale'});
     if(s?.phase==='stale'&&s.session){
-      await update({phase:'working',failureCode:null,started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
+      await update({phase:'working',loginAccount:account,failureCode:null,started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
       try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
       catch(e){await update({phase:'failed',message:e.message});throw e;}
       return ok({phase:'working'});
     }
-    await update({phase:'opening',failureCode:null,started:Date.now(),session:null,previous:null,authSubmitted:false,checked:0,...(env.logLoginFailure && {loginApprovals:null})});
+    await update({phase:'opening',loginAccount:account,failureCode:null,started:Date.now(),session:null,previous:null,authSubmitted:false,checked:0,...(env.logLoginFailure && {loginApprovals:null})});
     try{
       await pilotSlot(db,'browser-sessions',12);
       if(!s.owner)await pilotSlot(db,'new-device-'+koreaDay(),6);
@@ -96,7 +123,7 @@ async function webRoute(req,env){
   if(!s){if(path==='/status')return ok({phase:'idle'});throw problem('인트라넷에 로그인해 주세요.','AUTH',401);}
   if(path==='/respond'){
     if(!s.session||!['working','job-auth'].includes(s.phase))throw problem('로그인 상태를 다시 확인해 주세요.');
-    const {authenticated,approval}=await respond(key,s.session,await payload());
+    const {authenticated,approval}=await respond(key,s.session,await payload(),s.loginAccount || s.employee);
     const patch={};
     if(authenticated)patch.authSubmitted=true;
     if(env.logLoginFailure && s.phase==='working'){
@@ -125,6 +152,8 @@ async function webRoute(req,env){
           const r=result.report;
           if(!s.authSubmitted||r.origin!==intranetOrigin||r.screen!=='비용청구'||!/^[-A-Za-z0-9_]{1,40}$/.test(r.employee)||typeof r.claimant!=='string'||!r.claimant.trim()||r.claimant.length>60)throw Error('직원 정보와 비용청구 화면을 확인하지 못했습니다.');
           const owner=await hash('pionnet:'+r.employee);
+          if(r.employee!==(s.loginAccount || s.employee))throw problem('입력한 아이디와 인증된 회사 계정이 다릅니다.','ACCOUNT_CHANGED');
+          await registered(r.employee);
           if(s.owner&&s.owner!==owner)throw Error('처음 로그인한 직원 계정으로 다시 연결해 주세요.');
           await update({phase:'ready',owner,employee:r.employee,claimant:r.claimant,previous:result.turn,usage:result.usage,checked:Date.now()});
         }
@@ -143,11 +172,9 @@ async function webRoute(req,env){
   }
   if(s.phase!=='ready')throw problem('인트라넷에 로그인해 주세요.','AUTH',401);
   if(Date.now()-s.checked>600000)throw problem('직원 인증을 다시 확인해 주세요.','AUTH',401);
-  const permission = await devicePermissions(db, s.employee, device, req, env);
-  if(path==='/device')return ok(permission);
-  if(path==='/devices')return manageDevices(db, permission.admin, await payload());
-  if(!permission.approved)throw problem('사용 등록이 필요합니다.','DEVICE',403);
   if(req.headers.get('x-web-owner')&&req.headers.get('x-web-owner')!==s.owner)throw problem('직원 세션이 변경되었습니다.','AUTH',401);
+  const permission={admin:isAdministrator(await registered(s.employee),req,env)};
+  if(path==='/employees')return manageEmployees(employees,permission.admin,await payload());
   return await employeeRoute({path,req,env,db,key,s,device,update,payload,permission});
 }
 export async function webGateway(req,env){
@@ -160,7 +187,7 @@ const uuid=value=>typeof value==='string'&&/^[0-9a-f-]{36}$/.test(value);
 async function employeeRoute({path,req,env,db,key,s,device,update,payload,permission}){
   const owner=s.owner;
   const profile=await one(db,owner,'profile','card')||{card:null,epoch:0};
-  const user={owner,card:profile.card,epoch:profile.epoch,connected:true,admin:permission.admin,employee:s.employee};
+  const user={owner,card:profile.card,epoch:profile.epoch,connected:true,remoteBrowserReady:Boolean(s.session && s.claimant),admin:permission.admin,employee:s.employee};
   const job=await one(db,owner,'job','current');
   const unfinished=job&&!['done','cancelled'].includes(job.status);
   if(path==='/session')return ok({user,jobs:job&&job.device===device?[publicJob(job)]:[]});
@@ -171,7 +198,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     return ok({rows});
   }
   if(path==='/connection'){
-    if(env.localLogin){await update({phase:'stale',checked:0});return ok({phase:'stale'});}
+    if(!s.session && (env.httpLogin || env.localLogin)){await update({phase:'stale',checked:0});return ok({phase:'stale'});}
     if(unfinished)throw problem('등록 결과를 먼저 확인해 주세요.');
     await update({phase:'working',started:Date.now(),...(env.logLoginFailure && {loginApprovals:null})});
     try{await pilotSlot(db,'browser-turns',60);await sendTask(key,s.session,loginTask());}
@@ -217,6 +244,8 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(path==='/plans'){
     const body=await payload();
     if(!uuid(body.batchId)||body.epoch!==user.epoch||!Array.isArray(body.rows)||!body.rows.length||body.rows.length>300)throw problem('사진 목록을 다시 확인해 주세요.');
+    if(body.rows.some(r=>r?.category==='learning') && !body.rows.every(r=>r?.category==='learning'))
+      throw problem('자기계발비 테스트와 법인카드 청구는 각각 업로드해 주세요.');
     const prior=await allRecords(db,owner,'registered'),results=[],seen=new Set(),cache=new Map();
     for(const input of body.rows){
       if(typeof input.id!=='string'||!/^[a-f0-9-]{36,42}$/.test(input.id)||seen.has(input.id)||!Object.hasOwn(categories,input.category)||!/^([a-f0-9]{64})$/.test(input.source)||!Number.isInteger(input.index))throw problem('판독 결과가 변경되었습니다. 다시 업로드해 주세요.');
@@ -226,6 +255,10 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       const row = Array.isArray(rows) && !rows.length && input.index===0 ? {manualReview:true} : rows?.[input.index];
       if(!row)throw problem('직원의 판독 원본을 찾을 수 없습니다.');
       const receipt={...normalize(row),id:input.id,category:input.category,hash:input.source+'-'+input.index,owner,last:user.card.last};
+      if(receipt.category==='learning'){
+        receipt.merchant=typeof row.merchant==='string' && row.merchant.length<=200 ? row.merchant : '';
+        receipt.last='';
+      }
       const check=classify(receipt,user.card,[...prior,...results].map(x=>({...x,id:'previous-'+x.id})));
       results.push({...receipt,...check});
     }
@@ -233,16 +266,24 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     await put(db,owner,'plan',plan.id,plan);
     return ok({id:plan.id,results});
   }
-  if(env.localLogin && (path==='/jobs' || path.startsWith('/jobs/')))throw problem('HTTP 로그인 환경에서는 회사 비용청구 저장을 지원하지 않습니다.','HTTP_CLAIMS_UNAVAILABLE');
+  if(!s.session && (path==='/jobs' || path.startsWith('/jobs/')))throw problem('HTTP 로그인은 확인됐습니다. 비용청구 등록에는 같은 직원으로 인증된 원격 브라우저 연결이 필요합니다.','HTTP_CLAIMS_UNAVAILABLE');
   if(path==='/jobs'){
-    const {planId}=await payload();
+    const {planId,budgetMonth}=await payload();
     if(job?.id===planId&&job.device===device)return ok(publicJob(job));
     if(unfinished)throw problem('이전 등록 작업의 결과를 먼저 확인해 주세요.');
     const p=await one(db,owner,'plan',String(planId));
     if(!p||p.device!==device||p.epoch!==user.epoch||p.card.first!==user.card.first||p.card.last!==user.card.last)throw problem('설정이 변경되었습니다. 사진을 다시 업로드해 주세요.');
     const rows=p.results.filter(r=>r.status==='eligible'),history=await allRecords(db,owner,'registered');
-    if(!rows.length||rows.some(r=>period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
-    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month:rows[0].date.slice(0,7),card:p.card,rows,status:'running',stage:'begin',previous:s.previous},job?.rev);
+    if(!rows.length)throw problem('등록 대상이 없습니다.');
+    const personalTest=rows.every(r=>r.category==='learning');
+    const month=personalTest?budgetMonth:rows[0].date.slice(0,7);
+    if(personalTest){
+      if(typeof month!=='string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || rows.some(r=>r.date.slice(0,7)===month))
+        throw problem('월 불일치 테스트에는 모든 영수증의 실제 결제월과 다른 예산 기준월을 선택해 주세요.');
+      if(rows.some(r=>history.some(h=>h.hash===r.hash)))throw problem('이미 등록된 영수증입니다.');
+    }else if(rows.some(r=>r.category==='learning'||period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)
+      throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
+    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month,personalTest,card:p.card,rows,status:'running',stage:'begin',previous:s.previous},job?.rev);
     return ok(publicJob(next));
   }
   const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);
@@ -264,5 +305,6 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(job.status!=='running')return ok(publicJob(job));
   return ok(publicJob(await advanceClaim({db,key,s,job,update})));
 }
-function publicJob(j){return {id:j.id,batchId:j.batchId,epoch:j.epoch,status:j.status,error:j.error||null,receiptIds:j.rows.map(r=>r.id)};}
+function publicJob(j){return {id:j.id,batchId:j.batchId,epoch:j.epoch,status:j.status,error:j.error||null,
+  ...(j.personalTest && {budgetMonth:j.month,testResult:j.testResult}),receiptIds:j.rows.map(r=>r.id)};}
 export const unlockMonth=(db,j)=>db.prepare('DELETE FROM claim_lock WHERE month=? AND job=?').bind(j.month,j.id).run();

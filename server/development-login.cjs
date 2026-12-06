@@ -12,16 +12,17 @@ function createDevelopmentLogin({code, directLogin = createHttpLoginTest()} = {}
     pending.delete(device)
     clearTimeout(run.timer)
   }
-  async function perform(device, action, body, loopback) {
+  function checkAccess(body,loopback) {
+    if (loopback) return
+    if (Date.now() < nextCodeAttempt) throw failure('ACCESS_CODE_RATE_LIMITED','잠시 후 다시 시도해 주세요.',429)
+    if (!code || body.accessCode !== code) {
+      nextCodeAttempt = Date.now()+1500
+      throw failure('ACCESS_CODE_INVALID','개발 PC 터미널의 접속 코드 8자리를 확인해 주세요.',403)
+    }
+  }
+  async function perform(device, action, body) {
     let run = pending.get(device)
     if (action === 'start') {
-      if (!loopback) {
-        if (Date.now() < nextCodeAttempt) throw failure('ACCESS_CODE_RATE_LIMITED','잠시 후 다시 시도해 주세요.',429)
-        if (!code || body.accessCode !== code) {
-          nextCodeAttempt = Date.now()+1500
-          throw failure('ACCESS_CODE_INVALID','개발 PC 터미널의 접속 코드 8자리를 확인해 주세요.',403)
-        }
-      }
       if (run?.busy) throw failure('BUSY','이전 로그인 요청을 처리하고 있습니다.')
       if (!run && pending.size >= 8) throw failure('LOGIN_CAPACITY','잠시 후 다시 시도해 주세요.',429)
       close(device)
@@ -45,6 +46,6 @@ function createDevelopmentLogin({code, directLogin = createHttpLoginTest()} = {}
       throw error
     } finally { run.busy=false }
   }
-  return {perform,close,waiting:device=>pending.has(device)}
+  return {checkAccess,perform,close,waiting:device=>pending.has(device)}
 }
 module.exports={createDevelopmentLogin}

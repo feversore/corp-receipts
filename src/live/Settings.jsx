@@ -25,13 +25,13 @@ export function UserApproval({request,run,busy}) {
   const [error,setError]=useState('')
   useEffect(()=>{
     let active=true
-    request('/devices',{action:'list'}).then(data=>{if(active)setUsers(data.users)})
+    request('/employees',{action:'list'}).then(data=>{if(active)setUsers(data.users)})
       .catch(e=>{if(active)setError(e.message)})
     return ()=>{active=false}
   },[])
   async function update(data){
-    await request('/devices',data)
-    setUsers((await request('/devices',{action:'list'})).users)
+    await request('/employees',data)
+    setUsers((await request('/employees',{action:'list'})).users)
     setError('')
   }
   return <div className="account user-approval">
@@ -42,15 +42,14 @@ export function UserApproval({request,run,busy}) {
       run(async()=>{await update({action:'approve',...fields});form.reset()})
     }}>
       <label>회사 아이디<input name="employee" autoComplete="off" maxLength={40} required/></label>
-      <label>등록 코드<input name="code" autoComplete="off" required/></label>
-      <button className="primary" disabled={busy}>사용자 승인</button>
+      <button className="primary" disabled={busy}>직원 등록</button>
     </form>
     <section><h2>승인된 사용자</h2>
       {error && <p role="alert">{error}</p>}
       {users===null ? !error && <p role="status">승인 목록 확인 중…</p> : users.length===0 ? <p>승인된 사용자가 없습니다.</p> :
         users.map(employee=><div className="setting-row" key={employee}><strong>{employee}</strong>
           <button className="text-button" disabled={busy} onClick={()=>{
-            if(window.confirm(employee+'의 모든 브라우저에서 사용 등록을 해제할까요?'))run(()=>update({action:'revoke',employee}))
+            if(window.confirm(employee+'의 사용자 등록을 해제할까요?'))run(()=>update({action:'revoke',employee}))
           }}>승인 해제</button></div>)}
     </section>
   </div>

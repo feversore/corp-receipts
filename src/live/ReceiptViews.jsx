@@ -6,7 +6,7 @@ export function ReceiptHome({disabled, onCategory, onAdd}) {
   return <><h1 className="home-title">영수증 등록</h1><div className="categories">
     {Object.entries(categories).map(([key,label]) => <div key={key} className="category">
       <button className="category-label" disabled={disabled} onClick={()=>onCategory(key)}>
-        <CategoryIcon name={key}/><strong>{label}</strong></button>
+        <CategoryIcon name={key}/><strong>{label}</strong>{key==='learning' && <small>개인카드 테스트</small>}</button>
       <button className="plus" disabled={disabled} aria-label={label+' 영수증 추가'} onClick={()=>onAdd(key)}>＋</button>
     </div>)}</div></>
 }

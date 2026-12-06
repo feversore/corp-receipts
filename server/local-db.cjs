@@ -3,10 +3,27 @@ const fs = require('node:fs')
 const path = require('node:path')
 const initSql = require('sql.js')
 
-async function openLocalDatabase() {
+const employeeDatabaseFile = path.join(__dirname,'../.local-employees.sqlite')
+
+async function openLocalDatabase(file) {
   const SQL = await initSql()
-  const sqlite = new SQL.Database()
-  sqlite.exec(fs.readFileSync(path.join(__dirname,'../drizzle/0000_receipts.sql'),'utf8'))
+  function load() {
+    const db = new SQL.Database(file && fs.existsSync(file) ? fs.readFileSync(file) : undefined)
+    db.exec(fs.readFileSync(path.join(__dirname,'schema.sql'),'utf8'))
+    return db
+  }
+  let sqlite=load()
+  function persist() {
+    if (!file) return
+    try {
+      fs.writeFileSync(file+'.tmp',sqlite.export(),{mode:0o600})
+      fs.renameSync(file+'.tmp',file)
+    } catch(error) {
+      sqlite.close()
+      sqlite=load()
+      throw error
+    }
+  }
   function prepare(sql, params=[]) {
     function execute(read) {
       const statement = sqlite.prepare(sql)
@@ -19,7 +36,11 @@ async function openLocalDatabase() {
     }
     return {
       bind: (...values)=>prepare(sql,values),
-      run: ()=>Promise.resolve(execute(false)),
+      run: ()=>{
+        const result=execute(false)
+        if(result.meta.changes)persist()
+        return Promise.resolve(result)
+      },
       first: ()=>Promise.resolve(execute(true)[0] || null),
       all: ()=>Promise.resolve({results:execute(true)}),
       execute
@@ -29,12 +50,14 @@ async function openLocalDatabase() {
     prepare,
     async batch(items) {
       sqlite.exec('BEGIN')
+      let results
       try {
-        const results=items.map(item=>item.execute(false))
+        results=items.map(item=>item.execute(false))
         sqlite.exec('COMMIT')
-        return results
       } catch (error) { sqlite.exec('ROLLBACK'); throw error }
+      persist()
+      return results
     }
   }
 }
-module.exports = { openLocalDatabase }
+module.exports = { openLocalDatabase, employeeDatabaseFile }

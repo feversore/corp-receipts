@@ -1,3 +1,4 @@
+import { isAccountField } from '../src/domain/login.mjs';
 export const intranetOrigin = "https://world.pionnet.co.kr:8096";
 export const intranetStart = intranetOrigin + "/index.jsp";
 export const intranetMain = intranetOrigin + "/main/Main.do";
@@ -98,7 +99,7 @@ export function safeAction(action) {
     options: r.options || [],
   };
 }
-export async function respond(key, session, form) {
+export async function respond(key, session, form, expectedAccount) {
   const base = "/" + encodeURIComponent(session);
   const snapshot = await agentCall(key, base);
   const raw = snapshot.required_actions?.find(
@@ -116,9 +117,10 @@ export async function respond(key, session, form) {
     const option = action.options.find((o) => o.id === form.option);
     if (action.options.length && !option)
       throw Error("로그인 방법을 선택해 주세요.");
-    const fields = action.fields
-      .filter((f) => !option || option.field_ids.includes(f.id))
-      .map((f) => ({
+    const selected = action.fields.filter((f) => !option || option.field_ids.includes(f.id));
+    if (expectedAccount && selected.some(f => isAccountField(f) && form.values?.[f.id] !== expectedAccount))
+      throw Object.assign(Error("처음 입력한 회사 아이디를 확인해 주세요."), {code:"ACCOUNT_CHANGED",status:409});
+    const fields = selected.map((f) => ({
         field_id: f.id,
         value: String(form.values?.[f.id] || ""),
       }));

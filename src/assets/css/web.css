@@ -3,10 +3,6 @@
 
 .onboarding .account { padding: 6px 4px 24px; gap: 22px; }
 .onboarding .account > .primary { margin-top: 4px; }
-.device-code { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.device-code strong { font-size: 1.25rem; letter-spacing: .05em; }
-.device-code button { display: grid; place-items: center; border-radius: 50%; background: #f4f4f4; }
-.copy-result { font-size: .875rem; }
 .busy-layer { position: fixed; inset: 0; z-index: 11000; display: grid; place-items: center; background: rgb(0 0 0 / .38); }
 .busy-spinner { width: 44px; height: 44px; border-radius: 50%; border: 4px solid rgb(255 255 255 / .45); border-top-color: #fff; animation: busy-turn .9s linear infinite; }
 @keyframes busy-turn { to { transform: rotate(360deg); } }

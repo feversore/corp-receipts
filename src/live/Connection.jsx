@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { call } from './api.mjs'
-import { BusyOverlay, ErrorPage } from './FlowFeedback.jsx'
+import { BusyOverlay, ErrorPage, FlowDialog } from './FlowFeedback.jsx'
 import Workspace from './Workspace.jsx'
+import { isAccountField } from '../domain/login.mjs'
 
 import { brand } from '../app-images.mjs'
 
@@ -37,7 +38,7 @@ function loginResponse(action,attempt) {
   const options=action.options || []
   if(options.length>1)return null
   const fields=(action.fields || []).filter(f=>!options.length || options[0].field_ids.includes(f.id))
-  const account=fields.find(f=>(!f.type || ['text','email','username'].includes(f.type)) && (/아이디|사용자명|계정|이메일|username|user.?id|account|email|login/i.test(f.label+' '+f.id) || f.id==='id'))
+  const account=fields.find(isAccountField)
   const password=fields.find(f=>f.type==='password' || (!f.type && /비밀번호|password|passwd|^pw$/i.test(f.label || f.id)))
   if(fields.length!==2 || !account || !password || account.id===password.id)return null
   if(!attempt.password)throw Object.assign(Error('회사 아이디와 비밀번호를 확인해 주세요.'),{code:'LOGIN_CREDENTIALS'})
@@ -49,7 +50,6 @@ export default function Connection() {
   const [config,setConfig]=useState(null)
   const direct=config?.loginMethod==='http'
   const [busy,setBusy]=useState(false)
-  const [copyStatus,setCopyStatus]=useState('')
   const timer=useRef(null), expiry=useRef(null), version=useRef(0)
   const pending=useRef(null),locked=useRef(false)
 
@@ -66,6 +66,7 @@ export default function Connection() {
   }
   function fail(message,code,details={}){
     stop();setBusy(false)
+    if(code==='REGISTRATION_REQUIRED'){setState({phase:'unregistered'});return}
     setState({phase:'error',code,stage:details.stage,httpStatus:details.httpStatus,title:code==='ORIGIN_APPROVAL'?'회사 사이트 접속 승인 실패':code==='LOGIN_CREDENTIALS'?'인트라넷 로그인 실패':'인트라넷 연결 실패',message:message || '인트라넷 연결을 확인할 수 없습니다.'})
   }
   function poll(id){
@@ -77,11 +78,8 @@ export default function Connection() {
     if(id!==version.current)return
     if(status.phase==='ready'){
       forget()
-      const permit=await call('/device')
-      if(id!==version.current)return
-      if(!permit.approved){setState({phase:'approval',code:permit.code,employee:permit.employee});return}
       const session=await call('/session')
-      if(id===version.current)setState({phase:'ready',session})
+      if(id===version.current)setState({phase:'ready',session,restoring:initial,showSuccess:!initial && status.loginSucceeded===true})
       return
     }
     if(['credentials','main_reached','authenticated'].includes(status.phase)){setState(status);return}
@@ -99,7 +97,7 @@ export default function Connection() {
         if(response.values)attempt.password=''
         try{await call('/respond',{requestId:action.id,...response})}
         catch(e){
-          if(action.type==='browser_origin_access')e.code='ORIGIN_APPROVAL'
+          if(action.type==='browser_origin_access' && e.code!=='REGISTRATION_REQUIRED')e.code='ORIGIN_APPROVAL'
           throw e
         }
         if(id!==version.current)return
@@ -138,26 +136,38 @@ export default function Connection() {
     if(locked.current||pending.current)return
     if(!window.isSecureContext){fail('휴대폰에서 로그인하려면 이 기기가 신뢰하는 HTTPS 개발 주소로 접속해 주세요.');return}
     const form=event.currentTarget
-    setCopyStatus('')
-    if(direct){
-      const input={account:form.elements.account.value.trim(),password:form.elements.password.value}
-      form.reset()
-      setState({phase:'working'})
-      run(()=>call('/respond',input),true)
-      return
-    }
-    pending.current={account:form.elements.account.value.trim(),password:form.elements.password.value,handled:new Set()}
+    const account=form.elements.account.value.trim()
+    const accessCode=form.elements.accessCode?.value
+    pending.current={account,password:form.elements.password.value,handled:new Set()}
     form.reset()
     setState({phase:'working'})
     expiry.current=setTimeout(()=>fail('로그인 확인 시간이 지났습니다. 다시 시도해 주세요.'),180000)
     const id=version.current
-    run(async()=>{await call('/bootstrap');if(id===version.current)await call('/connect')})
+    run(async()=>{
+      const result=await call('/connect',{account,accessCode})
+      if(id!==version.current)return
+      if(direct && result.phase==='credentials'){
+        const password=pending.current.password
+        forget()
+        return call('/respond',{account,password})
+      }
+      if(direct)forget()
+      return result
+    },true)
   }
-  function invalidate(){fail('계정 또는 사용 등록 상태를 다시 확인해 주세요.')}
+  function invalidate(error){fail(error?.message || '회사 계정을 다시 확인해 주세요.',error?.code)}
   async function logout(){await call('/logout');stop();setBusy(false);setState({phase:'idle'})}
 
-  if(state.phase==='ready')return <Workspace key={state.session.user.owner} session={state.session} invalidate={invalidate} logout={logout}/>
-  if(state.phase==='error')return <ErrorPage title={state.title} message={state.message} onBack={()=>config?setState({phase:'idle'}):bootstrap()}>
+  if(state.phase==='ready'){
+    const dismiss=()=>setState(current=>({...current,showSuccess:false}))
+    return <><Workspace key={state.session.user.owner} session={state.session} restoring={state.restoring} invalidate={invalidate} logout={logout}/>
+      {state.showSuccess && <FlowDialog label="로그인 성공" onClose={dismiss}>
+        <h2>로그인 성공</h2><p>회사 인트라넷에 로그인했습니다.</p>
+        <button type="button" className="primary" autoFocus onClick={dismiss}>확인</button>
+      </FlowDialog>}</>
+  }
+  const returnToLogin=()=>logout().catch(e=>fail(e.message,e.code))
+  if(state.phase==='error')return <ErrorPage title={state.title} message={state.message} onBack={()=>config?returnToLogin():bootstrap()}>
     {direct && state.code && <dl className="login-test-details"><dt>오류 코드</dt><dd>{state.code}</dd>
       {directStages[state.stage] && <><dt>실패 단계</dt><dd>{directStages[state.stage]}</dd></>}
       {state.httpStatus && <><dt>회사 서버 응답</dt><dd>HTTP {state.httpStatus}</dd></>}</dl>}
@@ -168,28 +178,17 @@ export default function Connection() {
     <main className="onboarding">
       {state.phase==='action' ? <Approval key={state.action.id} action={state.action} busy={busy}
         submit={data=>run(()=>call('/respond',{...data,requestId:state.action.id}))}/> :
-        state.phase==='approval' ? <><h1 className="home-title">사용 등록</h1><div className="account"><p>회사 아이디와 등록 코드를 관리자에게 전달해 주세요.</p><p>회사 아이디 <strong>{state.employee}</strong></p><span>등록 코드</span>
-          <div className="device-code"><strong>{state.code.match(/.{1,4}/g).join('-')}</strong>
-          <button aria-label="등록 코드 복사" onClick={async()=>{try{await navigator.clipboard.writeText(state.code);setCopyStatus('복사됨')}catch{setCopyStatus('등록 코드를 선택해 복사해 주세요.')}}}><svg className="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button><span role="status" className="copy-result">{copyStatus}</span></div>
-          <button className="primary" disabled={busy} onClick={()=>run(async()=>{})}>등록 확인</button>
-          <button className="secondary" onClick={()=>logout().catch(e=>fail(e.message,e.code))}>로그아웃</button></div></> :
           direct && ['main_reached','authenticated'].includes(state.phase) ? <><h1 className="home-title">{state.phase==='main_reached'?'로그인 후 메인 화면 도달 확인':'인트라넷 로그인 확인'}</h1>
             <div className="account"><p role="status">{state.message}</p><button className="secondary" onClick={()=>logout().catch(e=>fail(e.message,e.code))}>다시 로그인</button></div></> :
-          direct && state.phase!=='credentials' ? <><h1 className="home-title">인트라넷 로그인</h1>
-            <form className="account" onSubmit={event=>{
-              event.preventDefault()
-              const input=config.accessCodeRequired?{accessCode:event.currentTarget.elements.accessCode.value}:{}
-              setState({phase:'working'})
-              run(()=>call('/connect',input),true)
-            }}>
-              {config.accessCodeRequired && <label>개발 PC 접속 코드 8자리<input name="accessCode" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} required autoComplete="off"/></label>}
-              <button className="primary" disabled={loading||!window.isSecureContext}>로그인 상태 확인</button>
-            </form></> :
           <><h1 className="home-title">인트라넷 로그인</h1><form className="account" onSubmit={signIn}>
+            {config?.accessCodeRequired && <label>개발 PC 접속 코드 8자리<input name="accessCode" inputMode="numeric" pattern="[0-9]{8}" maxLength={8} required autoComplete="off"/></label>}
             <label>회사 아이디<input name="account" autoComplete="username" autoCapitalize="none" spellCheck={false} disabled={!window.isSecureContext} required/></label>
             <label>비밀번호<input name="password" type="password" autoComplete="current-password" disabled={!window.isSecureContext} required/></label>
             <button className="primary" disabled={busy||state.phase==='loading'||!window.isSecureContext}>확인</button>
             {!window.isSecureContext && <p>휴대폰에서 회사 계정을 입력하려면 이 기기가 신뢰하는 HTTPS 주소로 접속해 주세요.</p>}
           </form></>}
-    </main></div>{loading && <BusyOverlay label={state.phase==='approval'?'사용 등록 확인 중':'인트라넷 연결 중'}/>}</>
+    </main></div>{loading && <BusyOverlay label="인트라넷 연결 중"/>}
+    {state.phase==='unregistered' && <FlowDialog label="사용자 등록이 필요합니다." onClose={returnToLogin}>
+      <h2>사용자 등록이 필요합니다.</h2><button className="primary" autoFocus onClick={returnToLogin}>확인</button>
+    </FlowDialog>}</>
 }

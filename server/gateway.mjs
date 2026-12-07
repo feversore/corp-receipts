@@ -1,5 +1,5 @@
 import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTask,safeAction} from './agent.mjs';
-import {normalize, readable, classify, categories, period, previousMonthTestDate, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
+import {normalize, readable, classify, categories, period, learningTestDate, isCardLabel, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
 import {advanceHttpClaim,budgetEntry} from './http-claims.mjs';
@@ -244,7 +244,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     const id=await hash(await image.arrayBuffer());
     const ocrKind='ocr-'+user.epoch;
     const cached=await one(db,owner,ocrKind,id);
-    if(cached?.status==='done')return ok({receipts:cached.rows,source:id,usage:cached.usage,cached:true});
+    if(cached?.status==='done' && !cached.rows.some(r=>isCardLabel(r.merchant)||r.merchant==null))return ok({receipts:cached.rows,source:id,usage:cached.usage,cached:true});
     if(cached?.status==='running'&&Date.now()-cached.started<90000)throw problem('같은 사진을 판독 중입니다. 잠시 후 다시 시도해 주세요.');
     const entry=await put(db,owner,ocrKind,id,{status:'running',started:Date.now()},cached?.rev);
     try{
@@ -276,7 +276,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       const receipt={...normalize(row),id:input.id,category:input.category,hash:input.source+'-'+input.index,owner,last:user.card.last};
       if(receipt.category==='learning'){
         receipt.merchant=typeof row.merchant==='string' && row.merchant.length<=200 ? row.merchant : '';
-        receipt.testDate=previousMonthTestDate(receipt.date);
+        receipt.testDate=learningTestDate;
         receipt.last='';
       }
       const check=classify(receipt,user.card,[...prior,...results].map(x=>({...x,id:'previous-'+x.id})));
@@ -302,15 +302,16 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     if(!p||p.device!==device||p.epoch!==user.epoch||p.card.first!==user.card.first||p.card.last!==user.card.last)throw problem('설정이 변경되었습니다. 사진을 다시 업로드해 주세요.');
     const rows=p.results.filter(r=>r.status==='eligible'),history=await allRecords(db,owner,'registered');
     if(!rows.length)throw problem('등록 대상이 없습니다.');
+    if(rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw problem('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.');
     const personalTest=rows.every(r=>r.category==='learning');
     if(savePreviousMonthTest!==false && (savePreviousMonthTest!==true || !env.httpClaims || !permission.admin || !personalTest))
       throw problem('자기계발비 테스트 등록 권한과 항목을 확인해 주세요.');
     const month=personalTest?budgetMonth:rows[0].date.slice(0,7);
     if(personalTest){
-      if(savePreviousMonthTest && rows.some(r=>!r.testDate || r.testDate!==previousMonthTestDate(r.date) ||
+      if(savePreviousMonthTest && rows.some(r=>r.testDate!==learningTestDate ||
         r.testDate.slice(0,7)!==month || period(r.testDate)!=='eligible'))
-        throw problem('영수증을 다시 업로드하고 전월 테스트 사용일에 해당하는 청구 가능 예산을 선택해 주세요.');
-      if(typeof month!=='string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || rows.some(r=>r.date.slice(0,7)===month))
+        throw problem('영수증을 다시 업로드하고 2026년 11월 예산을 선택해 주세요.');
+      if(typeof month!=='string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || (!savePreviousMonthTest && rows.some(r=>r.date.slice(0,7)===month)))
         throw problem('월 불일치 테스트에는 모든 영수증의 실제 결제월과 다른 예산 기준월을 선택해 주세요.');
       if(rows.some(r=>history.some(h=>h.hash===r.hash)))throw problem('이미 등록된 영수증입니다.');
     }else if(rows.some(r=>r.category==='learning'||period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)

@@ -1,3 +1,4 @@
+import {isCardLabel} from './rules.mjs';
 // Keep the original for retry. The AI service accepts one JPEG or PNG of up to 4 MiB.
 const maxBytes=4*1024*1024;
 
@@ -33,8 +34,17 @@ export async function readPhoto(photo,provider,analyze){
 
 // Cached rows retain their IDs when an already-claimed sibling is removed.
 export async function rowsForPhoto(photo,provider,analyze){
-  if(photo.receipts?.length && (provider===photo.recognitionProvider||provider==='unavailable'))
+  if(photo.receipts?.length && (provider===photo.recognitionProvider||provider==='unavailable')){
+    if(provider==='openai' && photo.receipts.some(r=>isCardLabel(r.merchant))){
+      const fresh=await analyze(photo.blob);
+      return photo.receipts.map(row=>{
+        const updated=fresh.find(r=>r.source===row.source && r.index===row.index);
+        if(!updated || updated.date!==row.date || updated.total!==row.total)throw Error('판독한 전표의 순서가 달라졌습니다. 영수증을 한 장씩 다시 선택해 주세요.');
+        return {...row,...updated};
+      });
+    }
     return photo.receipts;
+  }
   const result=await readPhoto(photo,provider,analyze);
   const entries=Array.isArray(result)?(result.length?result:[{manualReview:true}]):[result];
   return Promise.all(entries.map(async (entry,index)=>{

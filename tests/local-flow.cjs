@@ -4,6 +4,12 @@ require('fake-indexeddb/auto')
 async function run() {
   globalThis.crypto ||= require('node:crypto').webcrypto
   const { Local } = await import('../src/domain/photos.mjs')
+  const {rowsForPhoto}=await import('../src/domain/images.mjs')
+  const old={id:'photo-2',index:1,source:'photo',merchant:'신한카드',date:'2026-12-07',total:1200}
+  const source={recognitionProvider:'openai',receipts:[old]}
+  const corrected=await rowsForPhoto(source,'openai',async()=>[{index:0},{...old,merchant:'모퉁이서점'}])
+  assert.deepEqual(corrected,[{...old,merchant:'모퉁이서점'}])
+  await assert.rejects(rowsForPhoto(source,'openai',async()=>[{...old,total:1300}]))
   const local = new Local('receipt-history-selection')
   try {
     const draft = {id:'draft',hash:'draft-hash'}

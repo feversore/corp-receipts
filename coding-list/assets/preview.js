@@ -20,13 +20,13 @@ function returnToWork(stage) {
 const query = new URLSearchParams(location.search);
 if(key==='review' && readPreview('category')==='learning'){
   const summary=document.createElement('p');
-  summary.textContent='테스트 예산 202610/팀별월정기예산/전략기획팀 · 개인카드 · 면세 · 실제 등록 시 예산 청구 합계가 증가합니다.';
+  summary.textContent='테스트 예산 202611/팀별월정기예산/전략기획팀 · 개인카드 · 면세 · 실제 등록 시 예산 청구 합계가 증가합니다.';
   document.querySelector('main').prepend(summary);
   const lookup=document.createElement('button');
   lookup.className='secondary';lookup.dataset.act='lookup-test';lookup.textContent='HTTP 예산 조회 테스트';
   summary.after(lookup);
-  document.querySelectorAll('.receipt-meta time').forEach(node=>node.after(' · 테스트 사용일 2026-10-25'));
-  document.querySelector('[data-act="submit"]').textContent='전월 날짜로 테스트 행 등록';
+  document.querySelectorAll('.receipt-meta time').forEach(node=>node.after(' · 테스트 사용일 2026-11-01'));
+  document.querySelector('[data-act="submit"]').textContent='11월 1일로 테스트 행 등록';
 }
 if(key==='done')writePreview('registered:'+ (readPreview('category') || 'lunch'),true);
 const activeStage = Object.keys(stagePages).find(stage => stagePages[stage].includes(key));

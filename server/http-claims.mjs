@@ -1,8 +1,7 @@
 import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMethod,readMethod} from './budget-form.mjs'
 import {one,put,unlockMonth} from './gateway.mjs'
-import {period,previousMonthTestDate,koreaDay} from '../src/domain/rules.mjs'
+import {period,learningTestDate,isCardLabel,koreaDay} from '../src/domain/rules.mjs'
 
-const changed='저장 결과가 일치하지 않습니다. 같은 작업에서 재조회해 주세요.'
 const snapshot=d=>d.summary.map(({id,digest})=>[id,digest])
 function matches(before,detail,expected){
   const originals=new Map(before.rows)
@@ -17,6 +16,19 @@ function matches(before,detail,expected){
     remaining.splice(i,1)
   }
   return true
+}
+
+async function verifySaved(job,fetchDetail){
+  // Some intranet views only render the full ledger after selecting the budget again.
+  let detail
+  try{detail=await fetchDetail(true)}catch(error){
+    if(error.code==='SESSION_STALE' || error.code==='BUSY')throw error
+  }
+  if(detail && matches(job.before,detail,job.expected))return
+  detail=await fetchDetail()
+  if(matches(job.before,detail,job.expected))return
+  const baseline=job.before.rows.length, count=detail.summary.length
+  throw Error(`저장 전 ${baseline}건, 현재 ${count}건입니다. 기존 행·신규 행·청구 합계를 모두 대조하지 못했습니다. 같은 작업에서 재조회해 주세요.`)
 }
 async function finish(db,owner,job,testResult){
   const done={...job,status:'done',error:null,...(testResult&&{testResult})}
@@ -52,11 +64,11 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
       await request('selectBudgetReqMgmtAllData',[['temp_budget_code',budget.code],['leader_yn',j.leader]]):
       await request('selectBudgetReqMgmtData',budget.fields),budget)
     if(j.mayHaveSaved){
-      const detail=await fetchDetail(true)
-      if(!matches(j.before,detail,j.expected))throw Error(changed)
+      await verifySaved(j,fetchDetail)
       return await finish(db,s.owner,j)
     }
     const detail=await fetchDetail()
+    if(j.rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw Error('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.')
     if(budget.expectedEmployee && detail.defaults.temp_emp_no!==budget.expectedEmployee)
       throw Error('조회한 예산이 테스트에 지정된 직원의 인트라넷 세션과 일치하지 않습니다.')
     const {fields,expected}=prepareRows(detail,j)
@@ -67,7 +79,7 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
       return await finish(db,s.owner,j,{passed:true,month:j.month,readOnly:true,count:detail.summary.length})
     }
     if(j.savePreviousMonthTest){
-      if(!detail.canSave || !j.personalTest || !j.rows.every(r=>r.category==='learning' && r.date<=koreaDay() && r.testDate===previousMonthTestDate(r.date) &&
+      if(!detail.canSave || !j.personalTest || !j.rows.every(r=>r.category==='learning' && r.date<=koreaDay() && r.testDate===learningTestDate &&
           period(r.testDate)==='eligible' && r.testDate.slice(0,7)===j.month))
         throw Error('회사 예산의 저장 버튼, 테스트 사용일, 청구 가능 기간을 확인해 주세요.')
     }else if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
@@ -78,8 +90,7 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
       before:{rows:snapshot(detail),total:detail.total},expected})
     await request('rigistDrawupReqDtlSave',fields)
     await change({stage:'recheck'})
-    const after=await fetchDetail(true)
-    if(!matches(j.before,after,expected))throw Error(changed)
+    await verifySaved(j,fetchDetail)
     return await finish(db,s.owner,j)
   }catch(e){
     if(e.code==='BUSY')return one(db,s.owner,'job','current')

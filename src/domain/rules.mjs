@@ -2,12 +2,10 @@ export const categories = {lunch:'중식대', meet:'일반회의비', night:'야
 export const koreaDay = (now=new Date()) => new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
 export function validDate(s) {return typeof s==='string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s;}
 export function shiftMonth(m,n) {const d=new Date(m+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7);}
-export function previousMonthTestDate(receiptDate) {
-  if (!validDate(receiptDate)) return '';
-  const lastDay = new Date(receiptDate.slice(0, 7) + '-01T00:00:00Z');
-  lastDay.setUTCDate(0);
-  const day = Math.min(Number(receiptDate.slice(8)), lastDay.getUTCDate());
-  return lastDay.toISOString().slice(0, 8) + String(day).padStart(2, '0');
+export const learningTestDate='2026-11-01';
+export function isCardLabel(value) {
+  const label=cleanShop(value).replace(/\s+/g,'').toUpperCase();
+  return /^(?:(?:KB국민|KB|국민|신한|삼성|현대|롯데|하나|우리|NH농협|농협|비씨|BC|IBK기업|기업)(?:법인|개인|신용|체크)?카드(?:법인|개인|신용|체크)?|(?:신용|체크|법인|개인)카드|VISA|MASTERCARD|AMEX)$/.test(label);
 }
 export function period(date,day=koreaDay()) {if(!validDate(date))return 'unreadable';if(date>day)return 'future';const m=date.slice(0,7);return day<m+'-26'?'waiting':day>shiftMonth(m,1)+'-15'?'expired':'eligible';}
 export function cleanShop(value) {
@@ -39,6 +37,7 @@ export function duplicate(a,b) {
   return 'same';
 }
 export function classify(r,card,records,day=koreaDay()) {
+  if(isCardLabel(r.merchant) || !r.merchant?.trim())return {status:'unreadable',reason:'가맹점 상호를 확인할 수 없습니다. 매장명이나 가맹점명이 보이는 사진을 올려 주세요.'};
   if(r.category==='learning'){
     if(r.manualReview || !validDate(r.date) || !r.merchant.trim() || !money(r.total) || r.total===0)
       return {status:'unreadable',reason:'개인 영수증의 날짜·상호·합계를 확인할 수 없습니다.'};

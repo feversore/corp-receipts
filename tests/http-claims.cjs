@@ -24,9 +24,9 @@ function html(rows){
 }
 async function main(){
   const {advanceHttpClaim,budgetEntry}=await import('../server/http-claims.mjs')
-  const {previousMonthTestDate}=await import('../src/domain/rules.mjs')
-  for(const [date,expected] of [['2026-12-07','2026-11-07'],['2026-01-07','2025-12-07'],['2026-03-31','2026-02-28'],['2024-03-31','2024-02-29'],['2026-02-30','']])
-    assert.equal(previousMonthTestDate(date),expected)
+  const {isCardLabel}=await import('../src/domain/rules.mjs')
+  assert.ok(isCardLabel('신한카드'));assert.ok(isCardLabel('[KB 국민 카드]'))
+  assert.equal(isCardLabel('신한카드 아트홀'),false)
   const {selectBudget,readBudgetDetail}=await import('../server/budget-form.mjs')
   const {sealSession,openSession,budgetClient}=await import('../server/company-session.mjs')
   const {put,one}=await import('../server/gateway.mjs')
@@ -49,10 +49,11 @@ async function main(){
   await assert.rejects(readBudgetDetail(html([]).replace(budget,'another'),selected))
   assert.throws(()=>selectBudget(menu.replace('</select>','<option>'+label+'</option></select>'),'2026-11'))
   const db=await openLocalDatabase()
-  let writes=0,lost=false
+  let writes=0,lost=false,partialList=false
   const records=[]
   const request=async(method,fields)=>{
     if(method==='selectFixtureMenu')return menu
+    if(method==='selectBudgetReqMgmtAllData' && partialList)return html([])
     if(method==='selectBudgetReqMgmtData'||method==='selectBudgetReqMgmtAllData')return html(records)
     assert.equal(method,'rigistDrawupReqDtlSave')
     const p=new URLSearchParams(fields)
@@ -93,11 +94,15 @@ async function main(){
   await assert.rejects(budgetEntry(pilot,true)(shifted,noMenu))
   shifted.rows[0].testDate='2026-11-07'
   assert.equal((await run(await start(shifted))).status,'failed');assert.equal(writes,1)
-  shifted.rows[0].testDate='2026-11-06'
+  shifted.rows[0].testDate='2026-11-01'
+  const issuerJob={...shifted,rows:[{...shifted.rows[0],merchant:'신한카드'}]}
+  assert.equal((await run(await start(issuerJob))).status,'failed');assert.equal(writes,1)
+  partialList=true
   const done=await run(await start(shifted))
+  partialList=false
   assert.equal(done.status,'done',done.error?.message);assert.equal(writes,2)
   const saved=await one(db,s.owner,'registered','shifted')
-  assert.equal(saved.date,'2026-12-06');assert.equal(saved.testDate,'2026-11-06')
+  assert.equal(saved.date,'2026-12-06');assert.equal(saved.testDate,'2026-11-01')
   assert.equal(records[1].budget_use_date,saved.testDate);assert.ok(records[1].bigo.includes(saved.date))
   assert.equal(records[1].budget_use_method_code,'30');assert.equal(records[1].tax_yn,'Y')
   assert.equal(records[1].biz_no,'');assert.equal(records[1].card_no,'')

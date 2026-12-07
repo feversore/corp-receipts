@@ -3,7 +3,7 @@ import { call } from './api.mjs'
 import { Local, photo } from '../domain/photos.mjs'
 import { rowsForPhoto, receiptImage } from '../domain/images.mjs'
 import { BusyOverlay, ErrorPage, FlowDialog } from './FlowFeedback.jsx'
-import { countsMatch, koreaDay, shiftMonth, period } from '../domain/rules.mjs'
+import { countsMatch, koreaDay, shiftMonth, period, learningTestDate } from '../domain/rules.mjs'
 import Settings, { CardForm, UserApproval } from './Settings.jsx'
 import { PhotoAdd, PhotoMenuItems, ReceiptHome, ReceiptList, Thumbnail } from './ReceiptViews.jsx'
 
@@ -110,7 +110,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
   const personalTest=eligible.length>0 && eligible.every(row=>row.category==='learning')
   const selectedMonth=batch?.job?.budgetMonth || budgetMonth
   const monthMismatch=selectedMonth && eligible.every(row=>row.date.slice(0,7)!==selectedMonth)
-  const testDatesMatch=eligible.every(row=>row.testDate?.slice(0,7)===selectedMonth && period(row.testDate)==='eligible')
+  const testDatesMatch=eligible.every(row=>row.testDate===learningTestDate && row.testDate.slice(0,7)===selectedMonth && period(row.testDate)==='eligible')
   const showTestSave=personalTest && (batch?.job ? batch.job.savePreviousMonthTest : user.admin)
   const processing=Boolean(busy || ['running','done'].includes(batch?.job?.status))
   function choose(key,anchor=null) {setCategory(key);setModal({type:'menu',anchor})}
@@ -202,12 +202,12 @@ export default function Workspace({session,restoring,invalidate,logout}) {
         {personalTest && <div className="account"><label>테스트 예산 기준월<input type="month" value={selectedMonth} disabled={Boolean(batch.job)} onChange={e=>setBudgetMonth(e.target.value)}/></label>
           <p>{selectedMonth.replace('-','')}/팀별월정기예산/전략기획팀 · 개인카드 · 면세</p>
           {user.admin && <p>테스트 행을 등록하면 위 예산의 실제 청구 합계가 증가합니다. 비고에 원본 결제일을 남깁니다.</p>}
-          {user.admin && !testDatesMatch && <p>등록하려면 전월 테스트 사용일이 선택한 예산월과 청구 가능 기간에 해당해야 합니다.</p>}
+          {user.admin && !testDatesMatch && <p>11월 1일 테스트 사용일이 보이도록 다시 업로드하고 청구 가능한 2026년 11월 예산을 선택하세요.</p>}
           {showTestSave && !batch.job && <button className="secondary" disabled={processing||!monthMismatch} onClick={()=>run(()=>save(),'인트라넷 등록 중')}>HTTP 예산 조회 테스트</button>}</div>}
         <ReceiptList rows={eligible} label={personalTest?'자기계발비 테스트 대상':'등록 예정'} processing={processing} action={
           <button className="primary" disabled={processing||!eligible.length||(personalTest&&!batch.job&&!(showTestSave?testDatesMatch:monthMismatch))}
             onClick={()=>run(()=>save(Boolean(showTestSave)),'인트라넷 등록 중')}>
-            {saving?'인트라넷 처리 중':batch?.job?.status==='uncertain'?'저장 결과 재조회':showTestSave?'전월 날짜로 테스트 행 등록':personalTest?'HTTP 예산 조회 테스트':'인트라넷 등록'}
+            {saving?'인트라넷 처리 중':batch?.job?.status==='uncertain'?'저장 결과 재조회':showTestSave?'11월 1일로 테스트 행 등록':personalTest?'HTTP 예산 조회 테스트':'인트라넷 등록'}
           </button>}/></>}
       {page==='history' && (history
         ? <><PhotoAdd disabled={processing} onClick={()=>choose(category)}/><ReceiptList rows={history} label="전체 등록 완료" emptyMessage="이 앱에서 인트라넷 등록을 완료한 영수증이 없습니다."/></>

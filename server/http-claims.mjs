@@ -1,6 +1,6 @@
 import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMethod,readMethod} from './budget-form.mjs'
 import {one,put,unlockMonth} from './gateway.mjs'
-import {period} from '../src/domain/rules.mjs'
+import {period,previousMonthTestDate,koreaDay} from '../src/domain/rules.mjs'
 
 const changed='저장 결과가 일치하지 않습니다. 같은 작업에서 재조회해 주세요.'
 const snapshot=d=>d.summary.map(({id,digest})=>[id,digest])
@@ -62,11 +62,15 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
     const {fields,expected}=prepareRows(detail,j)
     const leader=detail.base.find(([name])=>name==='leader_yn')?.[1]
     if(leader==null)throw Error('예산 권한 구분을 확인하지 못했습니다.')
-    if(j.personalTest){
+    if(j.personalTest && !j.savePreviousMonthTest){
       if(!j.rows.every(row=>row.category==='learning' && row.date.slice(0,7)!==j.month))throw Error('월 불일치 테스트 조건을 확인해 주세요.')
       return await finish(db,s.owner,j,{passed:true,month:j.month,readOnly:true,count:detail.summary.length})
     }
-    if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
+    if(j.savePreviousMonthTest){
+      if(!detail.canSave || !j.personalTest || !j.rows.every(r=>r.category==='learning' && r.date<=koreaDay() && r.testDate===previousMonthTestDate(r.date) &&
+          period(r.testDate)==='eligible' && r.testDate.slice(0,7)===j.month))
+        throw Error('회사 예산의 저장 버튼, 테스트 사용일, 청구 가능 기간을 확인해 주세요.')
+    }else if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
     if(expected.some((r,i)=>[...detail.summary,...expected.slice(0,i)].some(old=>old.employee===r.employee && old.date===r.date && old.business===r.business && old.card===r.card && old.total===r.total)))throw Error('같은 직원·카드에 중복 청구 후보가 있습니다.')
     await checkAccess()
     // Commit the operation before the one mutating HTTP request. Recovery can only read.
@@ -91,9 +95,10 @@ export function budgetEntry(env,admin){
   return async(job,request)=>{
     let route=env.RECEIPT_BUDGET_ENTRY_METHOD, get=env.RECEIPT_BUDGET_ENTRY_VERB==='GET'
     if(!route){
+      const pilotBudget=job.savePreviousMonthTest?env.RECEIPT_TEST_SAVE_BUDGET:env.RECEIPT_READONLY_TEST_BUDGET
       if(job.personalTest && admin && /^\d+$/.test(env.RECEIPT_READONLY_TEST_EMPLOYEE||'') &&
-          env.RECEIPT_READONLY_TEST_BUDGET?.startsWith(job.month.replace('-','')+'/'))
-        return {...budgetSelection(env.RECEIPT_READONLY_TEST_BUDGET,job.month),expectedEmployee:env.RECEIPT_READONLY_TEST_EMPLOYEE}
+          pilotBudget?.startsWith(job.month.replace('-','')+'/'))
+        return {...budgetSelection(pilotBudget,job.month),expectedEmployee:env.RECEIPT_READONLY_TEST_EMPLOYEE}
       for(const menu of ['left','top']){
         route=budgetMenuMethod(await request('',[],{menu}))
         if(route)break

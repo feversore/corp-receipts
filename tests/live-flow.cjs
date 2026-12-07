@@ -229,6 +229,8 @@ async function run(){
     const p=await planFor([input]);
     assert.equal(p.results[0].status,'eligible');
     assert.equal(p.results[0].date,personal.date);assert.equal(p.results[0].merchant,personal.merchant);assert.equal(p.results[0].total,15000);
+    assert.equal(p.results[0].testDate,'2026-09-06');
+    assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-09',savePreviousMonthTest:true})).status,409);
     assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-10'})).status,409);
     assert.equal((await post('jobs',{planId:p.id,budgetMonth:'2026-11'})).status,'running');
     const path='jobs/'+p.id;

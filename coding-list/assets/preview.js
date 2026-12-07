@@ -20,9 +20,13 @@ function returnToWork(stage) {
 const query = new URLSearchParams(location.search);
 if(key==='review' && readPreview('category')==='learning'){
   const summary=document.createElement('p');
-  summary.textContent='테스트 예산 202610/팀별월정기예산/전략기획팀 · 개인카드 · 면세';
+  summary.textContent='테스트 예산 202610/팀별월정기예산/전략기획팀 · 개인카드 · 면세 · 실제 등록 시 예산 청구 합계가 증가합니다.';
   document.querySelector('main').prepend(summary);
-  document.querySelector('[data-act="submit"]').textContent='HTTP 예산 조회 테스트';
+  const lookup=document.createElement('button');
+  lookup.className='secondary';lookup.dataset.act='lookup-test';lookup.textContent='HTTP 예산 조회 테스트';
+  summary.after(lookup);
+  document.querySelectorAll('.receipt-meta time').forEach(node=>node.after(' · 테스트 사용일 2026-10-25'));
+  document.querySelector('[data-act="submit"]').textContent='전월 날짜로 테스트 행 등록';
 }
 if(key==='done')writePreview('registered:'+ (readPreview('category') || 'lunch'),true);
 const activeStage = Object.keys(stagePages).find(stage => stagePages[stage].includes(key));
@@ -81,7 +85,8 @@ document.addEventListener('submit',e=>e.preventDefault());
 document.addEventListener('click',e=>{const b=e.target.closest('button,a');if(!b){if(e.target.classList.contains('overlay')&&!e.target.classList.contains('popup-overlay'))go(key==='home-menu'?'home':'photos');return}if(b.closest('.guide-back, #preview-login, #account-login, #approve, #unregistered, .login-recovery:not(#revoke-confirm)'))return;e.preventDefault();if (b.dataset.category && Object.hasOwn(categories, b.dataset.category)) writePreview('category', b.dataset.category);
 if (b.dataset.act==='admin-settings') return location.assign('settings.html?role=admin');
 if(key==='home' && b.dataset.category==='learning')return go('home-menu');
-if(key==='review' && b.dataset.act==='submit' && readPreview('category')==='learning')return document.querySelector('#test-result').showModal();
+if(key==='review' && b.dataset.act==='lookup-test')return document.querySelector('#test-result').showModal();
+if(key==='review' && b.dataset.act==='submit' && readPreview('category')==='learning')return go('done');
 if (b.dataset.employee) {writePreview('selected-employee',b.dataset.employee);return go('admin-revoke')}
 if (b.dataset.act==='revoke-device') {
   const remaining=employees.filter(id=>id!==selected);

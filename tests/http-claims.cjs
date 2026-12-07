@@ -19,11 +19,14 @@ function html(rows){
   const total=rows.reduce((n,r)=>n+Number(r.budget_req_sum_amt),0)
   const inputs=r=>Object.entries(r).map(([k,v])=>'<input name="'+k+'" value="'+v+'">').join('')
   return '<script>add_name='+arr(names)+'add_value='+arr(values)+'add_disp='+arr(display)+'function fn_selectAcct_code(index,i){var tokens_value="N/N".split("/");}</script>'+
-    '<form name=frm><input name=temp_budget_code value="'+budget+'"><input name=leader_yn value=N><table id=add_col>'+
+    '<form name=frm><img onclick="fn_check_asset_no()"><input name=temp_budget_code value="'+budget+'"><input name=leader_yn value=N><table id=add_col>'+
     rows.map(r=>'<tr id=drawup><td>'+inputs(r)+'</td></tr>').join('')+'</table><table id=tbl_sum><tr><td>청구 합계</td><td></td><td></td><td>'+total+' 원</td></tr></table></form>'
 }
 async function main(){
   const {advanceHttpClaim,budgetEntry}=await import('../server/http-claims.mjs')
+  const {previousMonthTestDate}=await import('../src/domain/rules.mjs')
+  for(const [date,expected] of [['2026-12-07','2026-11-07'],['2026-01-07','2025-12-07'],['2026-03-31','2026-02-28'],['2024-03-31','2024-02-29'],['2026-02-30','']])
+    assert.equal(previousMonthTestDate(date),expected)
   const {selectBudget,readBudgetDetail}=await import('../server/budget-form.mjs')
   const {sealSession,openSession,budgetClient}=await import('../server/company-session.mjs')
   const {put,one}=await import('../server/gateway.mjs')
@@ -86,18 +89,30 @@ async function main(){
   assert.equal(writes,1)
   const duplicate=await run(await start(job('duplicate')))
   assert.equal(duplicate.status,'failed');assert.equal(writes,1)
+  const shifted={...job('shifted',true),savePreviousMonthTest:true}
+  await assert.rejects(budgetEntry(pilot,true)(shifted,noMenu))
+  shifted.rows[0].testDate='2026-11-07'
+  assert.equal((await run(await start(shifted))).status,'failed');assert.equal(writes,1)
+  shifted.rows[0].testDate='2026-11-06'
+  const done=await run(await start(shifted))
+  assert.equal(done.status,'done',done.error?.message);assert.equal(writes,2)
+  const saved=await one(db,s.owner,'registered','shifted')
+  assert.equal(saved.date,'2026-12-06');assert.equal(saved.testDate,'2026-11-06')
+  assert.equal(records[1].budget_use_date,saved.testDate);assert.ok(records[1].bigo.includes(saved.date))
+  assert.equal(records[1].budget_use_method_code,'30');assert.equal(records[1].tax_yn,'Y')
+  assert.equal(records[1].biz_no,'');assert.equal(records[1].card_no,'')
   const second=job('second');second.rows[0].date='2026-11-26'
   lost=true
   const uncertain=await run(await start(second));assert.equal(uncertain.status,'uncertain')
-  assert.equal(writes,2)
+  assert.equal(writes,3)
   const retry=await put(db,s.owner,'job','current',{...uncertain,stage:'recheck',status:'running'})
-  assert.equal((await run(retry)).status,'done');assert.equal(writes,2)
+  assert.equal((await run(retry)).status,'done');assert.equal(writes,3)
   const third=job('third');third.rows[0].date='2026-11-27'
   const interrupted=await run(await start(third))
   records[0].firm_name='수정된 기존 행'
   const recheck=await put(db,s.owner,'job','current',{...interrupted,stage:'recheck',status:'running'})
-  assert.equal((await run(recheck)).status,'uncertain');assert.equal(writes,3)
-  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='registered'").first()).n,2)
+  assert.equal((await run(recheck)).status,'uncertain');assert.equal(writes,4)
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='registered'").first()).n,3)
   assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).includes(number))
 }
 main().then(()=>console.log('통과 · HTTP 세션 격리, 예산·카드 확인, 월 불일치 무전송, 신규 행 보존·재조회, 저장 응답 단절 시 중복 방지')).catch(e=>{console.error(e);process.exitCode=1})

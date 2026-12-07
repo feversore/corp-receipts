@@ -2,6 +2,13 @@ export const categories = {lunch:'중식대', meet:'일반회의비', night:'야
 export const koreaDay = (now=new Date()) => new Date(now.getTime()+9*3600000).toISOString().slice(0,10);
 export function validDate(s) {return typeof s==='string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s;}
 export function shiftMonth(m,n) {const d=new Date(m+'-01T00:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,7);}
+export function previousMonthTestDate(receiptDate) {
+  if (!validDate(receiptDate)) return '';
+  const lastDay = new Date(receiptDate.slice(0, 7) + '-01T00:00:00Z');
+  lastDay.setUTCDate(0);
+  const day = Math.min(Number(receiptDate.slice(8)), lastDay.getUTCDate());
+  return lastDay.toISOString().slice(0, 8) + String(day).padStart(2, '0');
+}
 export function period(date,day=koreaDay()) {if(!validDate(date))return 'unreadable';if(date>day)return 'future';const m=date.slice(0,7);return day<m+'-26'?'waiting':day>shiftMonth(m,1)+'-15'?'expired':'eligible';}
 export function cleanShop(value) {
   // Replace printed symbols before compatibility folding can turn e.g. ™ into letters.

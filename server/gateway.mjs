@@ -1,5 +1,5 @@
 import {intranetOrigin,newAgent,loginTask,agentCall,respond,inspectAgent,sendTask,safeAction} from './agent.mjs';
-import {normalize, readable, classify, categories, period, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
+import {normalize, readable, classify, categories, period, previousMonthTestDate, reconcile, rowMatches, koreaDay, sum, duplicate} from '../src/domain/rules.mjs';
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
 import {advanceHttpClaim,budgetEntry} from './http-claims.mjs';
@@ -205,7 +205,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(path==='/session')return ok({user,jobs:job&&job.device===device?[publicJob(job)]:[]});
   if(path==='/history'){
     const records=await allRecords(db,owner,'registered');
-    const rows=records.map(({hash,category,date,merchant,business,total})=>({id:hash,category,date,merchant,business,total}));
+    const rows=records.map(({hash,category,date,testDate,merchant,business,total})=>({id:hash,category,date,...(testDate && {testDate}),merchant,business,total}));
     rows.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
     return ok({rows});
   }
@@ -276,6 +276,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
       const receipt={...normalize(row),id:input.id,category:input.category,hash:input.source+'-'+input.index,owner,last:user.card.last};
       if(receipt.category==='learning'){
         receipt.merchant=typeof row.merchant==='string' && row.merchant.length<=200 ? row.merchant : '';
+        receipt.testDate=previousMonthTestDate(receipt.date);
         receipt.last='';
       }
       const check=classify(receipt,user.card,[...prior,...results].map(x=>({...x,id:'previous-'+x.id})));
@@ -294,7 +295,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   }
   if(path==='/jobs'){
     requireClaimSession();
-    const {planId,budgetMonth}=await payload();
+    const {planId,budgetMonth,savePreviousMonthTest=false}=await payload();
     if(job?.id===planId&&job.device===device)return ok(publicJob(job));
     if(unfinished)throw problem('이전 등록 작업의 결과를 먼저 확인해 주세요.');
     const p=await one(db,owner,'plan',String(planId));
@@ -302,14 +303,19 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     const rows=p.results.filter(r=>r.status==='eligible'),history=await allRecords(db,owner,'registered');
     if(!rows.length)throw problem('등록 대상이 없습니다.');
     const personalTest=rows.every(r=>r.category==='learning');
+    if(savePreviousMonthTest!==false && (savePreviousMonthTest!==true || !env.httpClaims || !permission.admin || !personalTest))
+      throw problem('자기계발비 테스트 등록 권한과 항목을 확인해 주세요.');
     const month=personalTest?budgetMonth:rows[0].date.slice(0,7);
     if(personalTest){
+      if(savePreviousMonthTest && rows.some(r=>!r.testDate || r.testDate!==previousMonthTestDate(r.date) ||
+        r.testDate.slice(0,7)!==month || period(r.testDate)!=='eligible'))
+        throw problem('영수증을 다시 업로드하고 전월 테스트 사용일에 해당하는 청구 가능 예산을 선택해 주세요.');
       if(typeof month!=='string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || rows.some(r=>r.date.slice(0,7)===month))
         throw problem('월 불일치 테스트에는 모든 영수증의 실제 결제월과 다른 예산 기준월을 선택해 주세요.');
       if(rows.some(r=>history.some(h=>h.hash===r.hash)))throw problem('이미 등록된 영수증입니다.');
     }else if(rows.some(r=>r.category==='learning'||period(r.date)!=='eligible'||history.some(h=>duplicate(h,r)))||new Set(rows.map(r=>r.date.slice(0,7))).size!==1)
       throw problem('중복 또는 등록 기간이 지난 영수증이 있습니다. 목록을 다시 확인해 주세요.');
-    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month,personalTest,card:p.card,rows,status:'running',stage:'begin',...(env.httpClaims?{transport:'http'}:{previous:s.previous})},job?.rev);
+    const next=await put(db,owner,'job','current',{id:p.id,device,batchId:p.batchId,epoch:p.epoch,month,personalTest,...(savePreviousMonthTest && {savePreviousMonthTest:true}),card:p.card,rows,status:'running',stage:'begin',...(env.httpClaims?{transport:'http'}:{previous:s.previous})},job?.rev);
     return ok(publicJob(next));
   }
   const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);
@@ -334,7 +340,8 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   if(env.httpClaims){
     const checkAccess=async()=>{
       const session=await one(db,device,'session',pin);
-      if(session?.phase!=='ready' || session.owner!==owner || Date.now()-session.checked>600000 || !await registration(env.employeeDB || db,s.employee))
+      const entry=await registration(env.employeeDB || db,s.employee);
+      if(session?.phase!=='ready' || session.owner!==owner || Date.now()-session.checked>600000 || !entry || (job.savePreviousMonthTest && !isAdministrator(entry,req,env)))
         throw problem('직원 인증을 다시 확인해 주세요.','SESSION_STALE',401);
       const currentProfile=await one(db,owner,'profile','card');
       if(currentProfile?.epoch!==job.epoch || currentProfile?.card?.first!==job.card.first || currentProfile?.card?.last!==job.card.last)
@@ -350,5 +357,5 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   return ok(publicJob(await advanceClaim({db,key,s,job,update,httpSession:Boolean(env.httpLogin || env.localLogin)})));
 }
 function publicJob(j){return {id:j.id,batchId:j.batchId,epoch:j.epoch,status:j.status,error:j.error||null,
-  ...(j.personalTest && {budgetMonth:j.month,testResult:j.testResult}),receiptIds:j.rows.map(r=>r.id)};}
+  ...(j.personalTest && {budgetMonth:j.month,testResult:j.testResult,savePreviousMonthTest:Boolean(j.savePreviousMonthTest)}),receiptIds:j.rows.map(r=>r.id)};}
 export const unlockMonth=(db,j)=>db.prepare('DELETE FROM claim_lock WHERE month=? AND job=?').bind(j.month,j.id).run();

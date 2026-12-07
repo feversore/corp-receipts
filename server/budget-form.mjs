@@ -111,13 +111,14 @@ export async function readBudgetDetail(html,budget){
     }
     existing.push(...entries)
     summary.push({id:[r.temp_emp_no,r.org_acct_attr_id,r.seq].join('/'),digest:await hash(JSON.stringify(entries)),employee:r.temp_emp_no,
-      date:r.budget_use_date,account:r.org_acct_attr_id,business:r.biz_no,merchant:r.firm_name,net:amount(r.budget_req_amt),vat:amount(r.additional_tax),
+      date:r.budget_use_date,note:r.bigo,account:r.org_acct_attr_id,business:r.biz_no,merchant:r.firm_name,net:amount(r.budget_req_amt),vat:amount(r.additional_tax),
       total:amount(r.budget_req_sum_amt),tax:r.tax_yn,method:r.budget_use_method_code,card:r.card_id,last:r.card_no?.replace(/\D/g,'').slice(-4) || ''})
   }
   const totalRow=single(nodes(findId(form,'tbl_sum'),n=>n.tagName==='tr' && text(cells(n)[0]||{}).replace(/\s/g,'')==='청구합계'),'회사 화면의 청구 합계를 확인하지 못했습니다.')
   const total=amount(text(cells(totalRow)[3]||{}))
   need(new Set(summary.map(r=>r.id)).size===summary.length && summary.reduce((s,r)=>s+r.total,0)===total,'기존 청구 행의 건수 또는 합계가 맞지 않습니다.')
-  return {base,existing,summary,total,defaults,accounts,methods,assets}
+  const canSave=nodes(root,n=>attr(n,'disabled')===undefined && /^\s*fn_check_asset_no\(\)\s*;?\s*$/.test(attr(n,'onclick')||'')).length>0
+  return {base,existing,summary,total,defaults,accounts,methods,assets,canSave}
 }
 export function prepareRows(detail,job){
   const fields=[],expected=[]
@@ -140,9 +141,13 @@ export function prepareRows(detail,job){
       firm_name:row.merchant,budget_req_amt:String(net),additional_tax:String(vat),budget_req_sum_amt:String(row.total),tax_yn:exempt?'Y':'N',
       tmp_budget_use_method_code:choice.value,card_no:number,budget_use_method_code:code,card_id:card,asset_yn:'N'}
     delete r[' ']
+    if(job.savePreviousMonthTest){
+      r.budget_use_date=row.testDate
+      r.bigo='[등록 테스트] 원본 결제일 '+row.date
+    }
     if(exempt)r.chk_tax_yn='Y'
     fields.push(...Object.entries(r))
-    expected.push({employee:r.temp_emp_no,date:row.date,account:account.value,business:r.biz_no,merchant:row.merchant,net,vat,total:row.total,tax:r.tax_yn,method:code,card,last:number.slice(-4)})
+    expected.push({employee:r.temp_emp_no,date:r.budget_use_date,...(job.savePreviousMonthTest && {note:r.bigo}),account:account.value,business:r.biz_no,merchant:row.merchant,net,vat,total:row.total,tax:r.tax_yn,method:code,card,last:number.slice(-4)})
   }
   return {fields:[...detail.base,...detail.existing,...fields],expected}
 }

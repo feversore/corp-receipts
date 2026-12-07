@@ -54,7 +54,11 @@ async function main(){
   const request=async(method,fields)=>{
     if(method==='selectFixtureMenu')return menu
     if(method==='selectBudgetReqMgmtAllData' && partialList)return html([])
-    if(method==='selectBudgetReqMgmtData'||method==='selectBudgetReqMgmtAllData')return html(records)
+    if(method==='selectBudgetReqMgmtData'||method==='selectBudgetReqMgmtAllData'){
+      const displayed=records.map(r=>({...r,...(r.budget_use_method_code==='30' && {card_id:'',firm_name:' '+r.firm_name+' '})}))
+      if(partialList && records.length>1)displayed.reverse().forEach((r,i)=>{displayed[i]=Object.fromEntries(Object.entries(r).reverse())})
+      return html(displayed)
+    }
     assert.equal(method,'rigistDrawupReqDtlSave')
     const p=new URLSearchParams(fields)
     assert.equal(p.get('temp_budget_code'),budget)
@@ -143,5 +147,17 @@ async function main(){
   assert.equal((await one(db,owner,'registered','corporate')).hiddenFromHistory,undefined)
   assert.equal(await one(db,owner,'plan',id),null)
   assert.equal(await db.prepare('SELECT job FROM claim_lock WHERE job=?').bind(id).first(),null)
+  const secondId=crypto.randomUUID(),source='b'.repeat(64),other='c'.repeat(64)
+  const deletedRows=[{...shifted.rows[0],hash:source+'-0'},{...shifted.rows[0],hash:other+'-1',id:'sibling'}]
+  await put(db,owner,'job','current',{...prior,id:secondId,epoch:0,rows:deletedRows},(await one(db,owner,'job','current')).rev)
+  await put(db,owner,'registered',source+'-0',{hash:source+'-0',category:'learning',hiddenFromHistory:1})
+  await put(db,owner,'ocr-0',source,{status:'done',rows:[{}]})
+  await put(db,owner,'ocr-0',other,{status:'done',rows:[{},{}]})
+  await resetConfirmedTest(db,owner+'/'+secondId+'/upstream-deleted')
+  assert.equal(await one(db,owner,'registered',source+'-0'),null)
+  assert.equal(await one(db,owner,'ocr-0',source),null)
+  assert.equal((await one(db,owner,'ocr-0',other)).rows.length,2)
+  assert.ok(await one(db,owner,'registered','shifted'))
+  assert.ok(await one(db,owner,'registered','corporate'))
 }
 main().then(()=>console.log('통과 · HTTP 세션 격리, 예산·카드 확인, 월 불일치 무전송, 신규 행 보존·재조회, 저장 응답 단절 시 중복 방지')).catch(e=>{console.error(e);process.exitCode=1})

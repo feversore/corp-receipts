@@ -50,8 +50,8 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     let mounted=true
     async function init() {
       let saved=await storage.sync(user.owner,user.epoch)
-      const cleared=session.clearedTest
-      if(cleared && (saved.job?.id===cleared.id || saved.plan?.id===cleared.id))
+      const cleared=(session.clearedTests||[session.clearedTest]).find(t=>t && (saved.job?.id===t.id || saved.plan?.id===t.id))
+      if(cleared)
         saved=await storage.complete(user.owner,cleared)
       const pending=session.jobs.find(j=>j.epoch===saved.epoch && j.batchId===saved.batchId)
       if(pending)saved=await storage.job(user.owner,pending)

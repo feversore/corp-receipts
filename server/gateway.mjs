@@ -206,8 +206,9 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   const unfinished=job&&!['done','cancelled'].includes(job.status);
   if(path==='/session'){
     const [resetOwner,resetId]=(env.RECEIPT_CONFIRMED_TEST_RESET||'').split('/');
-    const clearedTest=owner===resetOwner?await one(db,owner,'test-reset',resetId):null;
-    return ok({user,jobs:job&&!job.historyReset&&job.device===device?[publicJob(job)]:[],...(clearedTest && {clearedTest})});
+    const clearedTests=owner===resetOwner?await allRecords(db,owner,'test-reset'):[];
+    return ok({user,jobs:job&&!job.historyReset&&job.device===device?[publicJob(job)]:[],
+      ...(clearedTests.length && {clearedTests,clearedTest:clearedTests.find(t=>t.id===resetId)})});
   }
   if(path==='/history'){
     const records=await allRecords(db,owner,'registered');

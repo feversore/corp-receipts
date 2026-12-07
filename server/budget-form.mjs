@@ -110,9 +110,14 @@ export async function readBudgetDetail(html,budget){
       entries.push([name,r[name]])
     }
     existing.push(...entries)
-    summary.push({id:[r.temp_emp_no,r.org_acct_attr_id,r.seq].join('/'),digest:await hash(JSON.stringify(entries)),employee:r.temp_emp_no,
+    const record={id:[r.temp_emp_no,r.org_acct_attr_id,r.seq].join('/'),digest:await hash(JSON.stringify(entries)),employee:r.temp_emp_no,
       date:r.budget_use_date,note:r.bigo,account:r.org_acct_attr_id,business:r.biz_no,merchant:r.firm_name,net:amount(r.budget_req_amt),vat:amount(r.additional_tax),
-      total:amount(r.budget_req_sum_amt),tax:r.tax_yn,method:r.budget_use_method_code,card:r.card_id,last:r.card_no?.replace(/\D/g,'').slice(-4) || ''})
+      total:amount(r.budget_req_sum_amt),tax:r.tax_yn,method:r.budget_use_method_code,card:r.card_id,last:r.card_no?.replace(/\D/g,'').slice(-4) || ''}
+    // Hash stored ledger fields, independently of the order and values of the HTML controls.
+    record.ledgerDigest=await hash(JSON.stringify([record.id,record.employee,r.emp_name,record.date,record.account,record.business,
+      record.merchant,record.net,record.vat,record.total,record.tax,record.method,record.method==='30'?'':record.card,r.card_no,record.note,r.asset_no,r.asset_yn]
+      .map(value=>typeof value==='string'?value.normalize('NFC').trim():value)))
+    summary.push(record)
   }
   const totalRow=single(nodes(findId(form,'tbl_sum'),n=>n.tagName==='tr' && text(cells(n)[0]||{}).replace(/\s/g,'')==='청구합계'),'회사 화면의 청구 합계를 확인하지 못했습니다.')
   const total=amount(text(cells(totalRow)[3]||{}))

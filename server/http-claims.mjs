@@ -2,20 +2,34 @@ import {selectBudget,readBudgetDetail,prepareRows,budgetSelection,budgetMenuMeth
 import {one,put,unlockMonth} from './gateway.mjs'
 import {period,learningTestDate,isCardLabel,koreaDay} from '../src/domain/rules.mjs'
 
-const snapshot=d=>d.summary.map(({id,digest})=>[id,digest])
-function matches(before,detail,expected){
+const snapshot=d=>d.summary.map(({id,ledgerDigest})=>[id,ledgerDigest])
+const labels={employee:'청구인',date:'사용일',account:'계정항목',business:'사업자번호',merchant:'상호',net:'공급가액',vat:'부가세',
+  total:'합계',tax:'면세',method:'사용구분',card:'카드 식별값',last:'카드번호',note:'비고'}
+const comparable=v=>typeof v==='string'?v.normalize('NFC').trim():v
+function fieldDifferences(row,wanted,personal){
+  return Object.entries(wanted).filter(([key,value])=>{
+    // The personal-card selection identifies the payment method; there is no corporate card to match.
+    if(personal && wanted.method==='30' && row.method?.trim()==='30' && key==='card')return false
+    return comparable(row[key])!==comparable(value)
+  }).map(([key])=>labels[key]||key)
+}
+function verificationIssue(job,detail){
+  const {before,expected}=job
   const originals=new Map(before.rows)
   const added=detail.summary.filter(r=>!originals.has(r.id))
-  if(detail.summary.length!==before.rows.length+expected.length || added.length!==expected.length ||
-      detail.summary.some(r=>originals.has(r.id) && originals.get(r.id)!==r.digest) ||
-      detail.total!==before.total+expected.reduce((n,r)=>n+r.total,0))return false
+  if(detail.summary.length!==originals.size+expected.length)return '전체 청구 건수가 다릅니다.'
+  if(added.length!==expected.length)return '기존 행 또는 새 행의 식별값이 다릅니다.'
+  if(detail.total!==before.total+expected.reduce((n,r)=>n+r.total,0))return '전체 청구합계 증가분이 다릅니다.'
+  if(detail.summary.some(r=>originals.has(r.id) && originals.get(r.id)!==(before.ledgerDigest?r.ledgerDigest:r.digest)))
+    return '기존 청구 행의 내용이 달라졌습니다.'
   const remaining=[...added]
   for(const wanted of expected){
-    const i=remaining.findIndex(r=>Object.entries(wanted).every(([k,v])=>r[k]===v))
-    if(i<0)return false
+    const differences=remaining.map(r=>fieldDifferences(r,wanted,job.savePreviousMonthTest))
+    const i=differences.findIndex(fields=>!fields.length)
+    if(i<0)return remaining.length===1?'새 행에서 일치하지 않는 항목은 '+differences[0].join(', ')+'입니다.':'새 청구 행과 영수증의 내용이 일치하지 않습니다.'
     remaining.splice(i,1)
   }
-  return true
+  return null
 }
 
 async function verifySaved(job,fetchDetail){
@@ -24,11 +38,12 @@ async function verifySaved(job,fetchDetail){
   try{detail=await fetchDetail(true)}catch(error){
     if(error.code==='SESSION_STALE' || error.code==='BUSY')throw error
   }
-  if(detail && matches(job.before,detail,job.expected))return
+  if(detail && !verificationIssue(job,detail))return
   detail=await fetchDetail()
-  if(matches(job.before,detail,job.expected))return
+  const issue=verificationIssue(job,detail)
+  if(!issue)return
   const baseline=job.before.rows.length, count=detail.summary.length
-  throw Error(`저장 전 ${baseline}건, 현재 ${count}건입니다. 기존 행·신규 행·청구 합계를 모두 대조하지 못했습니다. 같은 작업에서 재조회해 주세요.`)
+  throw Object.assign(Error(`저장 전 ${baseline}건, 현재 ${count}건입니다. ${issue}`),{verificationIssue:issue})
 }
 async function finish(db,owner,job,testResult){
   const done={...job,status:'done',error:null,...(testResult&&{testResult})}
@@ -49,7 +64,7 @@ async function finish(db,owner,job,testResult){
 
 export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
   let j=job
-  const change=async patch=>(j=await put(db,s.owner,'job','current',{...j,...patch}))
+  const change=async patch=>(j=await put(db,s.owner,'job','current',{verificationIssue:null,...j,...patch}))
   try {
     if(j.transport!=='http'){
       if(j.mayHaveSaved)throw Error('이전 브라우저 작업의 저장 여부를 인트라넷에서 확인해야 합니다. 중복 저장을 막기 위해 전송을 중단했습니다.')
@@ -84,11 +99,12 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
           period(r.testDate)==='eligible' && r.testDate.slice(0,7)===j.month))
         throw Error('회사 예산의 저장 버튼, 테스트 사용일, 청구 가능 기간을 확인해 주세요.')
     }else if(j.rows.some(r=>period(r.date)!=='eligible' || r.date.slice(0,7)!==j.month || r.first!==j.card.first))throw Error('등록 기간 또는 카드가 변경되었습니다.')
-    if(expected.some((r,i)=>[...detail.summary,...expected.slice(0,i)].some(old=>old.employee===r.employee && old.date===r.date && old.business===r.business && old.card===r.card && old.total===r.total)))throw Error('같은 직원·카드에 중복 청구 후보가 있습니다.')
+    if(expected.some((r,i)=>[...detail.summary,...expected.slice(0,i)].some(old=>old.employee===r.employee && old.date===r.date && old.business===r.business &&
+      (j.savePreviousMonthTest?old.method===r.method:old.card===r.card) && old.total===r.total)))throw Error('같은 직원·카드에 중복 청구 후보가 있습니다.')
     await checkAccess()
     // Commit the operation before the one mutating HTTP request. Recovery can only read.
     await change({stage:'submitting',sentAt:Date.now(),mayHaveSaved:true,budgetCode:budget.code,leader,
-      before:{rows:snapshot(detail),total:detail.total},expected})
+      before:{rows:snapshot(detail),total:detail.total,ledgerDigest:true},expected})
     await request('rigistDrawupReqDtlSave',fields)
     await change({stage:'recheck'})
     await verifySaved(j,fetchDetail)
@@ -100,7 +116,7 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
       const verificationRetries=(j.verificationRetries||0)+1
       return change({stage:'recheck',verificationRetries,nextVerificationAt:Date.now()+verificationRetries*1800})
     }
-    const failure=await change({status:j.mayHaveSaved?'uncertain':stale?'reauth':'failed',error:{message:j.mayHaveSaved?'저장 결과 재조회가 필요합니다. '+e.message:e.message}})
+    const failure=await change({verificationIssue:e.verificationIssue||null,status:j.mayHaveSaved?'uncertain':stale?'reauth':'failed',error:{message:j.mayHaveSaved?'저장 결과 재조회가 필요합니다. '+e.message:e.message}})
     if(!j.mayHaveSaved)await unlockMonth(db,j)
     if(stale)throw e
     return failure

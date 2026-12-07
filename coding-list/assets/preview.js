@@ -28,7 +28,11 @@ if(key==='review' && readPreview('category')==='learning'){
   document.querySelectorAll('.receipt-meta time').forEach(node=>node.after(' · 테스트 사용일 2026-11-01'));
   document.querySelector('[data-act="submit"]').textContent='11월 1일로 테스트 행 등록';
 }
-if(key==='done')writePreview('registered:'+ (readPreview('category') || 'lunch'),true);
+if(key==='done'){
+  const category=readPreview('category') || 'lunch';
+  writePreview('registered:'+category,true);
+  if(category==='learning')document.querySelector('#popup-title').textContent='테스트 등록 성공';
+}
 const activeStage = Object.keys(stagePages).find(stage => stagePages[stage].includes(key));
 if (activeStage) {
   const category = readPreview('category') || 'lunch';

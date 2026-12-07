@@ -55,6 +55,7 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
       if(j.mayHaveSaved)throw Error('이전 브라우저 작업의 저장 여부를 인트라넷에서 확인해야 합니다. 중복 저장을 막기 위해 전송을 중단했습니다.')
       throw Error('등록 방식이 변경됐습니다. 기존 미전송 작업을 취소하고 영수증을 다시 검토해 주세요.')
     }
+    if(j.nextVerificationAt>Date.now())return j
     if(j.stage==='submitting' && Date.now()-j.sentAt<45000)return j
     const lock=await db.prepare('INSERT INTO claim_lock(month,job) VALUES(?,?) ON CONFLICT(month) DO UPDATE SET job=excluded.job WHERE claim_lock.job=excluded.job RETURNING job').bind(j.month,j.id).first()
     if(!lock)throw Error('같은 예산의 다른 등록 작업이 진행 중입니다.')
@@ -95,6 +96,10 @@ export async function advanceHttpClaim({db,s,job,request,entry,checkAccess}){
   }catch(e){
     if(e.code==='BUSY')return one(db,s.owner,'job','current')
     const stale=e.code==='SESSION_STALE'
+    if(j.savePreviousMonthTest && j.mayHaveSaved && !stale && (j.verificationRetries||0)<2){
+      const verificationRetries=(j.verificationRetries||0)+1
+      return change({stage:'recheck',verificationRetries,nextVerificationAt:Date.now()+verificationRetries*1800})
+    }
     const failure=await change({status:j.mayHaveSaved?'uncertain':stale?'reauth':'failed',error:{message:j.mayHaveSaved?'저장 결과 재조회가 필요합니다. '+e.message:e.message}})
     if(!j.mayHaveSaved)await unlockMonth(db,j)
     if(stale)throw e

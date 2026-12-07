@@ -98,7 +98,13 @@ async function main(){
   const issuerJob={...shifted,rows:[{...shifted.rows[0],merchant:'신한카드'}]}
   assert.equal((await run(await start(issuerJob))).status,'failed');assert.equal(writes,1)
   partialList=true
-  const done=await run(await start(shifted))
+  lost=true
+  const checking=await run(await start(shifted))
+  assert.equal(checking.status,'running');assert.equal(checking.stage,'recheck');assert.equal(writes,2)
+  assert.equal((await run(checking)).status,'running');assert.equal(writes,2)
+  const ready=await put(db,s.owner,'job','current',{...checking,nextVerificationAt:Date.now()-1})
+  const done=await run(ready)
+  lost=false
   partialList=false
   assert.equal(done.status,'done',done.error?.message);assert.equal(writes,2)
   const saved=await one(db,s.owner,'registered','shifted')
@@ -119,5 +125,23 @@ async function main(){
   assert.equal((await run(recheck)).status,'uncertain');assert.equal(writes,4)
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM web_receipt_state WHERE kind='registered'").first()).n,3)
   assert.ok(!JSON.stringify((await db.prepare('SELECT data FROM web_receipt_state').all()).results).includes(number))
+  const {resetConfirmedTest}=await import('../server/test-history.mjs')
+  const owner='a'.repeat(64),id=crypto.randomUUID(),target=owner+'/'+id
+  const prior={...shifted,id,status:'uncertain',mayHaveSaved:true}
+  await put(db,owner,'job','current',prior)
+  await put(db,owner,'plan',id,{id})
+  await put(db,owner,'registered','corporate',{category:'lunch',hash:'corporate'})
+  await db.prepare('INSERT INTO claim_lock(month,job) VALUES(?,?)').bind('2026-11-test',id).run()
+  const current=await one(db,owner,'job','current')
+  await put(db,owner,'job','current',{...current,month:'2026-11-test'})
+  await resetConfirmedTest(db,owner+'/'+crypto.randomUUID())
+  assert.equal((await one(db,owner,'job','current')).status,'uncertain')
+  await resetConfirmedTest(db,target);await resetConfirmedTest(db,target)
+  assert.equal((await one(db,owner,'job','current')).status,'cancelled')
+  assert.deepEqual((await one(db,owner,'test-reset',id)).receiptIds,['shifted'])
+  assert.equal((await one(db,owner,'registered','shifted')).hiddenFromHistory,1)
+  assert.equal((await one(db,owner,'registered','corporate')).hiddenFromHistory,undefined)
+  assert.equal(await one(db,owner,'plan',id),null)
+  assert.equal(await db.prepare('SELECT job FROM claim_lock WHERE job=?').bind(id).first(),null)
 }
 main().then(()=>console.log('통과 · HTTP 세션 격리, 예산·카드 확인, 월 불일치 무전송, 신규 행 보존·재조회, 저장 응답 단절 시 중복 방지')).catch(e=>{console.error(e);process.exitCode=1})

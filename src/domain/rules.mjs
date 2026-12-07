@@ -37,6 +37,7 @@ export function duplicate(a,b) {
   return 'same';
 }
 export function classify(r,card,records,day=koreaDay()) {
+  if(records.some(other=>other.hiddenFromHistory && other.hash===r.hash))return {status:'excluded',reason:'이미 전송된 테스트 영수증입니다.'};
   if(isCardLabel(r.merchant) || !r.merchant?.trim())return {status:'unreadable',reason:'가맹점 상호를 확인할 수 없습니다. 매장명이나 가맹점명이 보이는 사진을 올려 주세요.'};
   if(r.category==='learning'){
     if(r.manualReview || !validDate(r.date) || !r.merchant.trim() || !money(r.total) || r.total===0)

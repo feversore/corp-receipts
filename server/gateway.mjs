@@ -3,6 +3,7 @@ import {normalize, readable, classify, categories, period, learningTestDate, isC
 import {recognizeOpenAI} from './recognition.mjs';
 import {advanceClaim} from './claims.mjs';
 import {advanceHttpClaim,budgetEntry} from './http-claims.mjs';
+import {resetConfirmedTest} from './test-history.mjs';
 import {openSession,sealSession,budgetClient} from './company-session.mjs';
 import {browserLink,closeBrowser} from './browser-link.mjs';
 import {registration, isAdministrator, manageEmployees, initializeHostedRegistration} from './employees.mjs';
@@ -33,6 +34,7 @@ async function webRoute(req,env){
   let secret=req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-pion-web=([0-9a-f]{64})(?:;|$)/)?.[1];
   if(path==='/bootstrap'){
     if(env.httpLogin)await initializeHostedRegistration(db,env.RECEIPT_INITIAL_ADMIN_ID);
+    if(env.RECEIPT_CONFIRMED_TEST_RESET)await resetConfirmedTest(db,env.RECEIPT_CONFIRMED_TEST_RESET);
     secret ||= hex(crypto.getRandomValues(new Uint8Array(32)));
     return ok({ok:true,...(direct && {loginMethod:'http',accessCodeRequired:Boolean(env.localLogin?.codeRequired)})},200,{'set-cookie':sessionCookie+'='+secret+'; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict'});
   }
@@ -202,10 +204,14 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
   const user={owner,card:profile.card,epoch:profile.epoch,connected:true,remoteBrowserReady:Boolean(s.session && s.claimant),admin:permission.admin,employee:s.employee};
   const job=await one(db,owner,'job','current');
   const unfinished=job&&!['done','cancelled'].includes(job.status);
-  if(path==='/session')return ok({user,jobs:job&&job.device===device?[publicJob(job)]:[]});
+  if(path==='/session'){
+    const [resetOwner,resetId]=(env.RECEIPT_CONFIRMED_TEST_RESET||'').split('/');
+    const clearedTest=owner===resetOwner?await one(db,owner,'test-reset',resetId):null;
+    return ok({user,jobs:job&&!job.historyReset&&job.device===device?[publicJob(job)]:[],...(clearedTest && {clearedTest})});
+  }
   if(path==='/history'){
     const records=await allRecords(db,owner,'registered');
-    const rows=records.map(({hash,category,date,testDate,merchant,business,total})=>({id:hash,category,date,...(testDate && {testDate}),merchant,business,total}));
+    const rows=records.filter(r=>!r.hiddenFromHistory).map(({hash,category,date,testDate,merchant,business,total})=>({id:hash,category,date,...(testDate && {testDate}),merchant,business,total}));
     rows.sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
     return ok({rows});
   }
@@ -302,6 +308,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     if(!p||p.device!==device||p.epoch!==user.epoch||p.card.first!==user.card.first||p.card.last!==user.card.last)throw problem('설정이 변경되었습니다. 사진을 다시 업로드해 주세요.');
     const rows=p.results.filter(r=>r.status==='eligible'),history=await allRecords(db,owner,'registered');
     if(!rows.length)throw problem('등록 대상이 없습니다.');
+    if(rows.some(r=>history.some(h=>h.hiddenFromHistory && h.hash===r.hash)))throw problem('이미 전송된 테스트 영수증입니다.');
     if(rows.some(r=>!r.merchant?.trim() || isCardLabel(r.merchant)))throw problem('가맹점 상호를 확인할 수 없습니다. 사진을 다시 판독해 주세요.');
     const personalTest=rows.every(r=>r.category==='learning');
     if(savePreviousMonthTest!==false && (savePreviousMonthTest!==true || !env.httpClaims || !permission.admin || !personalTest))
@@ -320,7 +327,7 @@ async function employeeRoute({path,req,env,db,key,s,device,update,payload,permis
     return ok(publicJob(next));
   }
   const match=path.match(/^\/jobs\/([0-9a-f-]{36})(?:\/(notice|retry|cancel-unsent))?$/);
-  if(!match||job?.id!==match[1]||job.device!==device)throw problem('이 기기의 등록 작업을 찾지 못했습니다.','JOB',404);
+  if(!match||job?.id!==match[1]||job.historyReset||job.device!==device)throw problem('이 기기의 등록 작업을 찾지 못했습니다.','JOB',404);
   const change=(changes)=>put(db,owner,'job','current',{...job,...changes});
   if(match[2]==='notice'){
     if(job.status!=='done'||job.notified)return ok({show:false});

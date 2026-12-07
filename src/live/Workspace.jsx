@@ -50,6 +50,9 @@ export default function Workspace({session,restoring,invalidate,logout}) {
     let mounted=true
     async function init() {
       let saved=await storage.sync(user.owner,user.epoch)
+      const cleared=session.clearedTest
+      if(cleared && (saved.job?.id===cleared.id || saved.plan?.id===cleared.id))
+        saved=await storage.complete(user.owner,cleared)
       const pending=session.jobs.find(j=>j.epoch===saved.epoch && j.batchId===saved.batchId)
       if(pending)saved=await storage.job(user.owner,pending)
       if(!mounted)return
@@ -93,7 +96,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
           const next=await storage.complete(user.owner,job.testResult ? {...job,receiptIds:[]} : job)
           if(active){
             setBatch(next);setPage(show && !job.testResult?'review':'home')
-            if(show)setModal(job.testResult?{type:'test',...job.testResult}:{type:'done',rows:(batch.plan?.results || []).filter(row=>row.status==='eligible')})
+            if(show)setModal(job.testResult?{type:'test',...job.testResult}:{type:'done',testSave:job.savePreviousMonthTest,rows:(batch.plan?.results || []).filter(row=>row.status==='eligible')})
           }
         }else{
           const next=await storage.job(user.owner,job)
@@ -223,7 +226,7 @@ export default function Workspace({session,restoring,invalidate,logout}) {
       {modal.type==='menu' && <PhotoMenuItems onPick={key=>{setModal(null);inputs.current[key]?.click()}}/>}
       {modal.type==='upload' && <><h2>{modal.count?'업로드 완료':'등록 대상 0건'}</h2><p>등록 대상 {modal.count}건 · 제외 {modal.excluded}건</p>{modal.reason&&<p>{modal.reason}</p>}
         <button className="primary" onClick={()=>go(modal.count?'review':'photos')}>{modal.count?'확인':'돌아가기'}</button></>}
-      {modal.type==='done' && <><h2>영수증 등록 완료</h2><button className="primary" onClick={()=>go('home')}>확인</button></>}
+      {modal.type==='done' && <><h2>{modal.testSave?'테스트 등록 성공':'영수증 등록 완료'}</h2><button className="primary" onClick={()=>go('home')}>확인</button></>}
       {modal.type==='test' && <><h2>{modal.readOnly?'예산 조회 완료':'테스트 결과'}</h2>
         <p>{modal.readOnly ? `${modal.month} 전략기획팀 청구 내역 ${modal.count}건을 확인했습니다. 영수증 결제월이 달라 저장 요청을 보내지 않았습니다.` : modal.alert}</p>
         <button className="primary" onClick={()=>go('home')}>확인</button></>}
